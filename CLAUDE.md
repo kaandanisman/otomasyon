@@ -15,7 +15,8 @@ malzeme listesi (BOM) ve fiyatlandırma/teklif (Excel).
 
 ## Teknoloji yığını
 - Backend: Python 3.12, FastAPI, WebSocket, SQLAlchemy 2 + Alembic, PostgreSQL 16, Redis (pub/sub)
-- Ajan çalışma ortamı: Claude Agent SDK (Python); araçlar MCP sunucuları olarak
+- Ajan çalışma ortamı: Anthropic Python SDK (Messages API) + kendi araç döngümüz (`app/agents/claude_executor.py`,
+  `TASARIM.md` §5.1); `LLM_MODE=fake` iken kartın `fake` bloğu çalışır (anahtarsız geliştirme). Dış araçlar MCP sunucuları olarak (Sprint 4+)
 - Frontend: React + TypeScript + Vite, Zustand (durum), TailwindCSS; ofis sahnesi önce CSS grid, gerekirse PixiJS
 - Excel: openpyxl (formüllü şablon)
 - TIA köprüsü (sonraki faz): Windows üzerinde C# / .NET, TIA Portal Openness, MCP üzerinden erişilir
@@ -26,7 +27,8 @@ malzeme listesi (BOM) ve fiyatlandırma/teklif (Excel).
 backend/app/
   api/          # REST + WebSocket uç noktaları
   board/        # görev panosu: oluşturma, bağımlılık çözme, üstlenme (claim), lease
-  agents/       # ajan kayıt sistemi (registry), çalışma döngüsü (runtime), LLM istemcisi
+  agents/       # ajan kartları (registry), worker/supervisor, executor'lar (fake, claude), yerleşik araçlar
+  llm/          # LLM istemcisi (Anthropic + testler için ScriptedLLMClient), fiyat tablosu
   project/      # Proje Dosyası okuma/yazma, şemalar, versiyonlama
   events/       # olay yayını (Redis pub/sub -> WebSocket)
   models/       # SQLAlchemy modelleri
@@ -70,6 +72,7 @@ cd backend && uv run pytest                  # testler (ofis_test DB'sini kullan
 cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 cd frontend && npm run lint && npm run build
 cd frontend && npm run e2e                  # tarayıcı kontrolü (backend + supervisor + dev sunucusu açıkken)
+cd backend && uv run pytest -m live          # gerçek API testi (ANTHROPIC_API_KEY gerekli; varsayılan olarak atlanır)
 cd backend && uv run alembic revision --autogenerate -m "aciklama"   # yeni migration
 cd backend && uv run alembic check           # model ile migration'lar uyumlu mu (testte de kontrol edilir)
 ```

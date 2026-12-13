@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.events.recorder import EventType, record_event
 from app.models import ProjectFileRevision, ProjectSection
+from app.schemas.project_file import validate_section
 
 
 def write_section(
@@ -19,7 +20,11 @@ def write_section(
     task_id: uuid.UUID | None = None,
     agent_id: str | None = None,
 ) -> ProjectFileRevision:
-    """Append a new revision of `section`. Must run inside the caller's transaction."""
+    """Append a new revision of `section`. Must run inside the caller's transaction.
+
+    `data` is validated against the section schema first (SectionValidationError).
+    """
+    data = validate_section(section, data)
     # Serialise writers of the same section so revision numbers are gap-free and unique.
     session.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),

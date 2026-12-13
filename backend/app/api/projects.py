@@ -5,8 +5,10 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.agents.cards import AgentRegistry
 from app.api.deps import get_board, get_registry
-from app.board.demo_plan import demo_plan
+from app.board.errors import UnknownCapabilityError
 from app.board.service import Board
+from app.config import get_settings
+from app.models import ProjectSection
 from app.schemas.event import EventRead
 from app.schemas.project import ProjectCreate, ProjectRead
 from app.schemas.prompt import PromptCreate
@@ -56,10 +58,26 @@ def create_tasks(
 def submit_prompt(
     project_id: uuid.UUID, body: PromptCreate, board: BoardDep, registry: RegistryDep
 ) -> list[TaskRead]:
-    """The prompt bar. Sprint 2: always the same demo task tree (Sprint 3: Project Manager)."""
-    tasks = board.create_tasks(
-        project_id, demo_plan(body.text), known_capabilities=registry.capabilities()
+    """The prompt bar: one planning task; whoever can plan (Proje Müdürü) breaks it down.
+
+    The planner's result is a task tree added under this task (docs/TASARIM.md §4.3).
+    """
+    capability = get_settings().prompt_capability
+    if not registry.agents_for(capability):
+        raise UnknownCapabilityError(f"İşi planlayacak ajan yok (yetenek: {capability})")
+    spec = TaskSpec(
+        title="Talebi incele ve işi planla",
+        capability=capability,
+        input={
+            "prompt": body.text,
+            "uploads": body.uploads,
+            "expects_plan": True,
+            "optional_sections": [ProjectSection.open_questions.value],
+        },
+        output_sections=[ProjectSection.open_questions],
+        priority=10,
     )
+    tasks = board.create_tasks(project_id, [spec], known_capabilities=registry.capabilities())
     return [TaskRead.model_validate(t) for t in tasks]
 
 

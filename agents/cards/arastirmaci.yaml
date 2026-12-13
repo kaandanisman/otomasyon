@@ -9,6 +9,7 @@ writes: [devices, notes]
 tools: [web.search, web.fetch]
 workers: 1
 fake:
+  used_tokens: 25000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
   result_summary: "Datasheet'ler ve alternatifler araştırıldı"
   speech:

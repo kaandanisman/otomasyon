@@ -8,6 +8,7 @@ reads: [meta, process, io_list, devices]
 writes: [plc_ir]
 workers: 1
 fake:
+  used_tokens: 45000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 4
   result_summary: "PLC IR üretildi"
   speech:

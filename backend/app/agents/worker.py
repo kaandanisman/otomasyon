@@ -17,19 +17,21 @@ import uuid
 from pathlib import Path
 from types import FrameType
 
-from app.agents.cards import AgentCard, load_registry
+from app.agents.cards import AgentCard, AgentRegistry, load_registry
 from app.agents.executors import (
     ExecutionResult,
     Executor,
     ExecutorError,
+    RuntimeOptions,
     TaskCancelledError,
     TaskContext,
     build_executor,
 )
+from app.board.plan import PlanLimits
 from app.board.service import Board
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db import get_sessionmaker
-from app.models import ProjectSection, Task
+from app.models import ProjectSection, Task, TaskStatus
 
 log = logging.getLogger("app.worker")
 
@@ -38,6 +40,25 @@ class AgentStatus:
     IDLE = "idle"
     WORKING = "working"
     ERROR = "error"
+
+
+def runtime_options(settings: Settings, cards_dir: Path | None = None) -> RuntimeOptions:
+    return RuntimeOptions(
+        prompts_root=(cards_dir or settings.cards_dir).parent,
+        llm_mode=settings.llm_mode,
+        model=settings.default_model,
+        max_tokens=settings.llm_max_tokens,
+        effort=settings.llm_effort,
+        api_key=settings.anthropic_api_key,
+    )
+
+
+def plan_limits(settings: Settings) -> PlanLimits:
+    return PlanLimits(
+        max_tasks_per_plan=settings.max_tasks_per_plan,
+        max_tasks_per_project=settings.max_tasks_per_project,
+        max_task_depth=settings.max_task_depth,
+    )
 
 
 def default_worker_id(agent_id: str) -> str:
@@ -54,6 +75,8 @@ class Worker:
         lease_seconds: float | None = None,
         poll_interval: float | None = None,
         executor: Executor | None = None,
+        registry: AgentRegistry | None = None,
+        options: RuntimeOptions | None = None,
     ) -> None:
         settings = get_settings()
         self.card = card
@@ -61,7 +84,12 @@ class Worker:
         self.worker_id = worker_id or default_worker_id(card.id)
         self.lease_seconds = lease_seconds or settings.lease_seconds
         self.poll_interval = poll_interval or settings.poll_interval_seconds
-        self.executor = executor or build_executor(card)
+        self.executor = executor or build_executor(card, options or runtime_options(settings))
+        # The office's capabilities: plans may only use these (None: not checked).
+        self.known_capabilities = frozenset(registry.capabilities()) if registry else None
+        self.approval_capabilities = frozenset(
+            cap for c in (registry.all() if registry else [card]) for cap in c.approval_required_for
+        )
         self.stop_event = threading.Event()
 
     # ---------------------------------------------------------------- main loop
@@ -136,6 +164,22 @@ class Worker:
             say=lambda text: self.board.record_agent_speech(
                 project_id=task.project_id, agent_id=self.card.id, text=text, task_id=task.id
             ),
+            set_activity=lambda text: self.board.record_agent_status(
+                project_id=task.project_id,
+                agent_id=self.card.id,
+                status=AgentStatus.WORKING,
+                task_id=task.id,
+                activity=text,
+            ),
+            read_section=lambda section: self.board.read_section(task.project_id, section),
+            record_llm_call=lambda usage: self.board.record_llm_call(
+                project_id=task.project_id, task_id=task.id, agent_id=self.card.id, usage=usage
+            ),
+            budget_tokens=task.budget_tokens,
+            used_tokens=task.used_tokens,
+            known_capabilities=self.known_capabilities or frozenset(),
+            approval_capabilities=self.approval_capabilities,
+            plan_limits=self.board.plan_limits,
         )
         final_status = AgentStatus.IDLE
         try:
@@ -150,6 +194,7 @@ class Worker:
                 self.worker_id,
                 error=str(exc),
                 used_tokens=exc.used_tokens,
+                cost_usd=exc.cost_usd,
                 retryable=exc.retryable,
             )
         except Exception as exc:
@@ -163,7 +208,12 @@ class Worker:
                 result_summary=result.result_summary,
                 outputs=result.outputs,
                 used_tokens=result.used_tokens,
+                cost_usd=result.cost_usd,
+                new_tasks=result.new_tasks,
+                known_capabilities=self.known_capabilities,
             )
+            if status is TaskStatus.failed:
+                final_status = AgentStatus.ERROR
             if status is None:
                 log.warning(
                     "worker %s: lease lost, result of %s discarded", self.worker_id, task.id
@@ -214,13 +264,16 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     settings = get_settings()
     cards_dir = Path(args.cards_dir) if args.cards_dir else settings.cards_dir
-    card = load_registry(cards_dir).get(args.card)
+    registry = load_registry(cards_dir)
+    card = registry.get(args.card)
     worker = Worker(
         card,
-        Board(get_sessionmaker()),
+        Board(get_sessionmaker(), plan_limits(settings)),
         worker_id=args.worker_id,
         lease_seconds=args.lease_seconds,
         poll_interval=args.poll_interval,
+        registry=registry,
+        options=runtime_options(settings, cards_dir),
     )
 
     def _stop(signum: int, frame: FrameType | None) -> None:

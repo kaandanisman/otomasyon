@@ -27,6 +27,7 @@ class EventType:
     APPROVAL_RESOLVED = "approval.resolved"
     PROJECT_FILE_UPDATED = "project_file.updated"
     ARTIFACT_CREATED = "artifact.created"
+    LLM_CALL = "llm.call"
 
 
 def record_event(

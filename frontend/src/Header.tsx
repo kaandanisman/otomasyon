@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "./api/client";
-import { type Connection, useOffice } from "./store";
+import { formatTokens, formatUsd } from "./labels";
+import { type Connection, totalCost, useOffice } from "./store";
 import { useHealth, type HealthState } from "./useHealth";
 
 const CONNECTION: Record<Connection, [string, string]> = {
@@ -30,6 +31,8 @@ export function Header() {
   const projects = useOffice((s) => s.projects);
   const projectId = useOffice((s) => s.projectId);
   const connection = useOffice((s) => s.connection);
+  const tasks = useOffice((s) => s.tasks);
+  const cost = totalCost(Object.values(tasks));
   const health = useHealth();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -97,6 +100,15 @@ export function Header() {
           )}
         </div>
         <div className="ml-auto flex items-center gap-4">
+          {projectId && (
+            <span
+              className="text-xs text-slate-600"
+              title={`${formatTokens(cost.tokens)} token (liste fiyatlarıyla tahmini)`}
+              data-testid="project-cost"
+            >
+              Maliyet: <span className="font-semibold text-slate-800">{formatUsd(cost.usd)}</span>
+            </span>
+          )}
           <Badge label={cLabel} color={cColor} testId="connection" />
           <Badge label={hLabel} color={hColor} testId="health" />
         </div>

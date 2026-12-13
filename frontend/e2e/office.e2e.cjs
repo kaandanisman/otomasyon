@@ -1,8 +1,11 @@
 const { chromium } = require('playwright');
-// Sprint 2 acceptance check, in a real browser:
-//   prompt -> agents start working at their desks -> tasks move across kanban columns
-//   -> page reload restores the same state -> everything finishes.
+// Sprint 2-3 acceptance check, in a real browser:
+//   prompt -> one planning task -> the Proje Müdürü's plan lands on the board
+//   -> agents start working at their desks -> tasks move across kanban columns
+//   -> page reload restores the same state -> everything finishes -> cost is shown.
 // Needs: backend (uvicorn), workers (app.agents.supervisor) and `npm run dev` running.
+// With LLM_MODE=fake the planner uses its card's fixed plan (9 tasks); with a real model
+// the plan differs, so set EXPECT_TASKS (default 10 = planning task + 9).
 // Usage: npm run e2e  [OFFICE_URL=http://localhost:5173] [E2E_OUT=dir for screenshots]
 //        (first time: npx playwright install chromium; or set PW_CHROMIUM=/path/to/chromium)
 const path = require('node:path');
@@ -10,6 +13,7 @@ const fs = require('node:fs');
 const BASE = process.env.OFFICE_URL ?? 'http://localhost:5173';
 const S = process.env.E2E_OUT ?? path.join(__dirname, 'out');
 fs.mkdirSync(S, { recursive: true });
+const EXPECT = Number(process.env.EXPECT_TASKS ?? 10);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const browser = await chromium.launch(
@@ -30,6 +34,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.waitForFunction(() => document.querySelector('[data-testid=connection]')?.textContent === 'Canlı');
   await page.fill('input[aria-label="İş tarifi"]', 'Ekteki EPLAN projesi için teklif ve PLC yazılımı hazırla');
   await page.click('button[type=submit]');
+
+  // 0) one planning task first, then the plan arrives under it
+  await page.waitForSelector('li:has(> div:text-is("Talebi incele ve işi planla"))', { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid^=column-] li').length > 1, null, { timeout: 30000 });
+  console.log('plan panoda:', await page.$$eval('[data-testid^=column-] li', (l) => l.length), 'görev');
 
   // 1) an agent starts working at its desk
   await page.waitForSelector('[data-testid^="desk-"][data-status="working"]', { timeout: 15000 });
@@ -62,20 +71,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('yenilemeden önce:', JSON.stringify(before));
   console.log('yenilemeden sonra:', JSON.stringify(after), '| aynı URL:', page.url() === urlBefore);
   const total = (c) => Object.values(c).reduce((a, b) => a + b, 0);
-  if (total(after) !== 10 || after.done < before.done) throw new Error('durum geri gelmedi');
+  if (total(after) !== EXPECT || after.done < before.done) throw new Error('durum geri gelmedi');
 
   // 4) wait for everything to finish
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid=column-done] li').length === 10, null, { timeout: 60000 });
-  console.log('bitti:', JSON.stringify(await counts()));
+  await page.waitForFunction((n) => document.querySelectorAll('[data-testid=column-done] li').length === n, EXPECT, { timeout: 90000 });
+  await sleep(3000); // nothing may be added after the last task finishes
+  const final = await counts();
+  console.log('bitti:', JSON.stringify(final));
+  if (total(final) !== EXPECT || final.done !== EXPECT) throw new Error('beklenmeyen ek görev');
   const idle = await page.$$eval('[data-testid^="desk-"]', (els) => els.map((e) => e.dataset.status));
   console.log('masa durumları:', idle.join(','));
+  // 5) cost is visible: project total in the header, per task on the cards
+  const cost = await page.textContent('[data-testid=project-cost]');
+  const taskCosts = await page.$$eval('[data-testid=task-cost]', (els) => els.length);
+  console.log('proje maliyeti:', cost, '| maliyetli görev kartı:', taskCosts);
+  if (!/\d/.test(cost) || /\$0,00$/.test(cost.trim()) || taskCosts === 0) throw new Error('maliyet görünmüyor');
   await page.screenshot({ path: `${S}/ofis-bitti.png`, fullPage: true });
 
-  await page.click('[data-testid="desk-plc-yazilim"]');
+  await page.click('[data-testid="desk-proje-muduru"]');
   await page.waitForSelector('[data-testid=agent-panel]');
   await page.screenshot({ path: `${S}/ajan-paneli.png` });
   console.log('konsol hataları:', errors.length ? errors : 'yok');
   if (errors.length) throw new Error('konsolda hata var');
-  console.log('Sprint 2 tarayıcı kontrolü: GEÇTİ');
+  console.log('ajan harcaması:', await page.textContent('[data-testid=agent-cost]'));
+  console.log('Sprint 3 tarayıcı kontrolü: GEÇTİ');
   await browser.close();
 })().catch((e) => { console.error('HATA', e); process.exit(1); });

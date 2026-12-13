@@ -98,7 +98,9 @@ def test_three_fake_agents_finish_ten_task_tree_in_order_and_in_parallel(
     # Outputs landed in the Project File.
     with get_sessionmaker()() as s:
         bom = latest_section(s, project_id=project.id, section=ProjectSection.bom)
-    assert bom is not None and bom.data["items"] == [] and bom.data["agent"] == "ajan-b"
+    assert (
+        bom is not None and bom.data["items"] == [] and bom.data["provenance"]["agent"] == "ajan-b"
+    )
 
 
 def test_twenty_workers_never_claim_the_same_task(board: Board, tmp_path: Path) -> None:

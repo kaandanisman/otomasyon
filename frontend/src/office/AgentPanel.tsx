@@ -1,5 +1,14 @@
-import { AGENT_STATUS, describeEvent, roomName, splitName, TASK_STATUS, timeOf } from "../labels";
-import { orderedTasks, useOffice } from "../store";
+import {
+  AGENT_STATUS,
+  describeEvent,
+  formatTokens,
+  formatUsd,
+  roomName,
+  splitName,
+  TASK_STATUS,
+  timeOf,
+} from "../labels";
+import { orderedTasks, totalCost, useOffice } from "../store";
 import { Avatar } from "./Avatar";
 
 export function AgentPanel() {
@@ -15,6 +24,7 @@ export function AgentPanel() {
   const [person, role] = splitName(agent);
   const current = live?.taskId ? tasks[live.taskId]?.task : undefined;
   const mine = orderedTasks(tasks).filter((t) => t.task.assigned_agent === agent.id);
+  const spent = totalCost(mine);
   const recent = log.filter((e) => e.agent_id === agent.id).slice(-15).reverse();
 
   return (
@@ -75,6 +85,9 @@ export function AgentPanel() {
         <h3 className="mb-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
           Bu projedeki görevler ({mine.length})
         </h3>
+        <p className="mb-1.5 text-xs text-slate-500" data-testid="agent-cost">
+          Harcama: {formatUsd(spent.usd)} · {formatTokens(spent.tokens)} token
+        </p>
         <ul className="flex flex-col gap-1 text-sm">
           {mine.map(({ task }) => (
             <li key={task.id} className="flex justify-between gap-2">

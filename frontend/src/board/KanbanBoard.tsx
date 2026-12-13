@@ -1,5 +1,5 @@
-import { splitName, TASK_STATUS } from "../labels";
-import { orderedTasks, type TrackedTask, useOffice } from "../store";
+import { formatTokens, formatUsd, splitName, TASK_STATUS } from "../labels";
+import { orderedTasks, taskCost, type TrackedTask, useOffice } from "../store";
 import type { TaskStatus } from "../types";
 
 const COLUMNS: { id: string; title: string; statuses: TaskStatus[]; accent: string }[] = [
@@ -15,6 +15,7 @@ function TaskCard({ tracked }: { tracked: TrackedTask }) {
   const { task } = tracked;
   const agent = useOffice((s) => s.agents.find((a) => a.id === task.assigned_agent));
   const tasks = useOffice((s) => s.tasks);
+  const cost = taskCost(tracked);
   const waitingOn = task.depends_on
     .map((id) => tasks[id]?.task)
     .filter((t) => t && t.status !== "done");
@@ -31,6 +32,16 @@ function TaskCard({ tracked }: { tracked: TrackedTask }) {
         <code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">{task.capability}</code>
         {agent && <span className="text-slate-500">{splitName(agent)[0]}</span>}
         {task.status === "running" && <span className="text-emerald-600">● {TASK_STATUS.running}</span>}
+        {cost.usd > 0 && (
+          <span
+            className="text-slate-500"
+            title={`${formatTokens(cost.tokens)} / ${formatTokens(task.budget_tokens)} token`}
+            data-testid="task-cost"
+          >
+            {formatUsd(cost.usd)}
+          </span>
+        )}
+        {task.requires_approval && <span className="text-violet-600">onaylı</span>}
         {task.attempts > 1 && (
           <span className="text-amber-600">
             deneme {task.attempts}/{task.max_attempts}

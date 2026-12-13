@@ -9,6 +9,7 @@ writes: [meta, process, io_list, devices, bom, open_questions]
 tools: [eplan_reader.parts_list, eplan_reader.plc_assignment]
 workers: 1
 fake:
+  used_tokens: 30000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
   result_summary: "EPLAN export'ları okundu"
   speech:

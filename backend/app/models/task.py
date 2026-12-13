@@ -1,6 +1,7 @@
 import enum
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -11,6 +12,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Numeric,
     Text,
     Uuid,
     func,
@@ -70,6 +72,10 @@ class Task(Base):
 
     budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=200_000)
     used_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # LLM cost of every attempt so far, in USD (list prices; docs/TASARIM.md §9).
+    cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), nullable=False, default=Decimal(0), server_default="0"
+    )
 
     result_summary: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)

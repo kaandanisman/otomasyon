@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.agents.cards import load_registry
+from app.agents.worker import plan_limits
 from app.api import agents, health, projects, tasks, ws
 from app.board.errors import BoardError, NotFoundError
 from app.board.service import Board
@@ -23,7 +24,7 @@ def create_app(cards_dir: Path | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # A broken agent card must stop startup with a clear message.
         app.state.registry = load_registry(cards_dir or settings.cards_dir)
-        app.state.board = Board(get_sessionmaker())
+        app.state.board = Board(get_sessionmaker(), plan_limits(settings))
         yield
 
     app = FastAPI(title="Dijital Otomasyon Ofisi", version="0.1.0", lifespan=lifespan)

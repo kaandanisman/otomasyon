@@ -52,15 +52,29 @@ Backend testleri: `backend/tests/test_live_events.py`. Backend yeniden başlatı
 yeniden bağlandığı da elle denendi.
 
 ## Sprint 3 — Gerçek ajan çalışma ortamı + Proje Müdürü
-- [ ] Claude Agent SDK ile ajan çalıştırıcı: kart → sistem prompt'u, izinli araçlar, limitler
-- [ ] Proje Dosyası okuma/yazma araçları (ajanlar bölüm okur/yazar, Pydantic doğrulaması, revizyon)
-- [ ] `agent.speech` ve otomatik `activity` olayları
-- [ ] Token/maliyet sayacı, bütçe aşımında `failed`
-- [ ] `proje-muduru`: prompt + yüklenen dosya listesinden görev ağacı üretir (yapılandırılmış çıktı), sınırlar dahil
-- [ ] Testlerde sahte LLM istemcisi; gerçek çağrılar `-m live`
+- [x] ~~Claude Agent SDK ile~~ Claude (Messages API, kendi araç döngümüz) ile ajan çalıştırıcı: kart → sistem
+      prompt'u, izinli araçlar, limitler (karar ve gerekçe: `TASARIM.md` §5.1)
+- [x] Proje Dosyası okuma/yazma araçları (ajanlar bölüm okur/yazar, Pydantic doğrulaması, revizyon)
+- [x] `agent.speech` ve otomatik `activity` olayları
+- [x] Token/maliyet sayacı, bütçe aşımında `failed`
+- [x] `proje-muduru`: prompt + yüklenen dosya listesinden görev ağacı üretir (yapılandırılmış çıktı), sınırlar dahil
+- [x] Testlerde sahte LLM istemcisi; gerçek çağrılar `-m live`
 
 **Bitti sayılır:** "Ekteki proje için teklif hazırla" prompt'u mantıklı bir görev ağacına dönüşüyor;
 geçersiz yetenek adı içeren plan reddedilip yeniden isteniyor; maliyet arayüzde görünüyor.
+
+✅ (2026-12-13) Sahte LLM ile doğrulandı, gerçek model ile **bekliyor**:
+- Geçersiz yetenekli plan: `tests/test_sprint3.py::test_invalid_capability_plan_is_rejected_and_requested_again`
+  — araç planı reddeder, hata mesajı geçerli yetenekleri listeler, model düzeltir, plan alt görevler olarak panoya
+  eklenir. Board da planı ayrıca kontrol eder (boyut, derinlik, proje sınırı, yetenek).
+- Maliyet arayüzde: `npm run e2e` (`LLM_MODE=fake`) prompt → planlama görevi → Proje Müdürü'nün planı (9 görev)
+  → hepsi biter; başlıkta proje maliyeti, kartlarda görev maliyeti, ajan panelinde harcama görünür
+  (`docs/img/sprint3-ofis.png`). Sahte modda maliyet kartlardaki `used_tokens` ile simüle edilir.
+- Gerçek istemcinin istek gövdesi ve yanıt/kullanım ayrıştırması sahte HTTP ile test edildi
+  (`tests/test_llm_client.py`).
+- **Açık:** "mantıklı görev ağacı" gerçek modelle henüz denenmedi (bu ortamda API anahtarı yok).
+  `.env`'e `ANTHROPIC_API_KEY` yazıp `LLM_MODE=live` ile `cd backend && uv run pytest -m live` çalıştırılınca
+  `test_live_planner_builds_a_sensible_tree` doğrular.
 
 ## Sprint 4 — MVP: Proje okuma + BOM + Fiyatlandırma + Excel
 - [ ] `mcp_servers/eplan_reader`: EPLAN parça listesi XML'i ve PLC atama listesini okuyup yapılandırılmış veri döner
@@ -77,7 +91,7 @@ Excel'de toplamlar formül.
 ## Sprint 5 — Onaylar ve güvenilirlik
 - [ ] Onay kapıları (kartta `approval_required_for`), onay kutusu arayüzü, karar sonrası görevin devamı
 - [ ] Hata görünürlüğü: başarısız görev, hata nedeni, "yeniden dene" düğmesi
-- [ ] Proje başına görev sayısı/derinlik ve günlük maliyet sınırı
+- [ ] Proje başına görev sayısı/derinlik (✅ Sprint 3'te geldi) ve günlük maliyet sınırı
 - [ ] Denetim kaydı görüntüleyici
 
 **Bitti sayılır:** Teklif onaylanmadan "gönderildi" olarak işaretlenemiyor; sınır aşan plan durduruluyor ve kullanıcıya soruluyor.

@@ -26,7 +26,7 @@ PLC'ye canlı yükleme (download). PLC'ye yükleme her zaman insan tarafından y
    │           │                   │                       │
 PostgreSQL   Redis pub/sub     Dosya deposu            Ajan çalıştırıcıları (worker)
 (görev, proje, (olaylar,       (yüklenen dosyalar,     her ajan kartı için 1..N worker,
- olay, onay)   wake-up)         üretilen çıktılar)      Claude Agent SDK
+ olay, onay)   wake-up)         üretilen çıktılar)      Claude (Messages API, §5.1)
                                                            │
                                                      MCP araç sunucuları
                          eplan_reader │ web arama │ pricing_db │ excel_writer │ tia_bridge (Windows)
@@ -122,7 +122,8 @@ başka bölüme yazmaya çalışan görev `failed` olur.
 | worker_id | text? | |
 | lease_expires_at | timestamptz? | |
 | attempts / max_attempts | int | varsayılan max 3 |
-| budget_tokens / used_tokens | int | |
+| budget_tokens / used_tokens | int | tüm denemelerin toplamı; aşılırsa görev `failed` |
+| cost_usd | numeric(12,6) | tüm denemelerin LLM maliyeti (liste fiyatı, tahmini) |
 | result_summary | text? | arayüzde gösterilen kısa özet |
 | error | text? | |
 | requires_approval | bool | |
@@ -170,8 +171,18 @@ LIMIT 1;
   bağlanılır. Oluşturma tek transaction'dır: döngü, kendine bağımlılık, bilinmeyen/başka projedeki bağımlılık,
   başarısız göreve bağımlılık veya hiçbir kartta olmayan yetenek varsa **hiçbiri** oluşturulmaz.
 - Başarısız bir görevin bağımlıları `pending` kalır (Sprint 5: kullanıcıya gösterme / yeniden deneme).
-- Proje Müdürü bir görevin sonucuna göre **yeni görevler ekleyebilir** (ör. okuyucu eksik datasheet bulursa
-  araştırma görevi). Döngüye girmeyi önlemek için proje başına görev sayısı ve derinlik sınırı vardır.
+- **Plan = alt görevler.** Prompt çubuğu tek bir planlama görevi açar (`plan.decompose`, girdi:
+  `prompt`, `uploads`, `expects_plan: true`). Bu yeteneğe sahip ajan (Proje Müdürü) planını `propose_plan`
+  aracıyla önerir; plan, görev `complete` edilirken **aynı transaction'da** bu görevin alt görevleri
+  (`parent_id`) olarak panoya eklenir. Plan iki kez kontrol edilir: araçta (model hatayı görüp düzeltsin diye)
+  ve board'da (son bekçi). Kurallar (`board/plan.py`): her görevin plan içinde benzersiz `key`'i var,
+  bağımlılıklar yalnızca aynı plandaki key'ler, döngü yok, yetenekler ofiste mevcut; sınırlar
+  `MAX_TASKS_PER_PLAN` (25), `MAX_TASKS_PER_PROJECT` (200), `MAX_TASK_DEPTH` (3; kök görev = 1).
+  Reddedilen planın hiçbir parçası yazılmaz, görev `failed` olur.
+- Bir kartın `approval_required_for` listesindeki yeteneğe sahip plan görevi her zaman `requires_approval`
+  alır (kural 2).
+- Görev sonucu da doğrulanır: yazılan her Proje Dosyası bölümü şemasına uymalı (`schemas/project_file.py`),
+  aksi halde görev `failed` olur ve hiçbir bölüm yazılmaz.
 
 ## 5. Ajan kartları ve kayıt sistemi
 
@@ -180,10 +191,13 @@ hatalı kartta **açılmaz** ve tüm hataları dosya + alan adıyla tek mesajda 
 `app.agents.supervisor` her kart için `workers` adet worker süreci başlatır ve çökeni yeniden başlatır.
 **Yeni ajan = yeni kart + prompt dosyası.**
 
-`runtime` alanı görevi hangi executor'ın çalıştıracağını seçer: `fake` (bekler, sabit sonuç yazar; Sprint 1–2)
-veya `claude` (Claude Agent SDK; Sprint 3). Seçim ajan id'sine göre değil yalnızca `runtime`'a göre yapılır.
-`fake` kartları isteğe bağlı bir `fake:` bloğu taşır: `duration_seconds`, `result_summary`, `used_tokens`,
-`outputs` (bölüm başına eklenecek veri), `fail_times` (testler için: ilk N denemede hata).
+`runtime` alanı görevi hangi executor'ın çalıştıracağını seçer: `fake` (bekler, sabit sonuç yazar)
+veya `claude` (§5.1). Seçim ajan id'sine göre değil yalnızca `runtime`'a göre yapılır.
+`fake:` bloğu: `duration_seconds`, `result_summary`, `used_tokens`, `outputs` (bölüm başına eklenecek veri),
+`speech`, `new_tasks` (planı isteyen görevde eklenecek alt görevler), `fail_times` (testler: ilk N denemede hata).
+`claude` kartları da `fake:` bloğu taşıyabilir: `LLM_MODE=fake` iken model yerine o çalışır (anahtarsız
+geliştirme, tarayıcı testleri). `used_tokens` verilmişse sahte çalışma da `simulated: true` işaretli bir
+`llm.call` olayı yazar, böylece maliyet göstergesi anahtarsız da denenebilir.
 
 ```yaml
 id: fiyatlandirma
@@ -197,11 +211,11 @@ capabilities:
   - pricing.quote
 reads: [meta, bom]
 writes: [bom, quote]
-tools:                    # izin verilen MCP araçları
-  - pricing_db.lookup
-  - web.search
-  - web.fetch
-  - excel_writer.create_quote
+tools:                    # izin verilen araçlar (claude kartında bilinmeyen araç = kart reddedilir)
+  - project_file.read
+  - project_file.write
+  - say
+  # Sprint 4+: pricing_db.lookup, web.search, excel_writer.create_quote (MCP)
 approval_required_for:
   - quote.send            # teklif müşteriye gitmeden önce insan onayı
 limits:
@@ -209,6 +223,48 @@ limits:
   max_tool_calls: 60
 workers: 1
 ```
+
+### 5.1 `claude` çalışma ortamı
+
+**Karar (Sprint 3):** planlanan Claude Agent SDK yerine Anthropic Python SDK'sı (Messages API) ve **kendi araç
+döngümüz** kullanılır (`agents/claude_executor.py`). Gerekçe: (1) model yalnızca kartın araçlarını görür;
+Agent SDK'nın yerleşik dosya/bash araçlarına ihtiyaç yok, kapatmakla uğraşmak yerine hiç olmamaları daha güvenli;
+(2) her çağrının token ve maliyeti ayrı ayrı sayılır, bütçe çağrı arasında kesilebilir; (3) testlerde
+`LLMClient` protokolü sahte istemciyle (`ScriptedLLMClient`) değiştirilir; (4) Proje Dosyası ve plan
+değişiklikleri çalışma sırasında **sahnelenir**, görev bitince board tek transaction'da yazar.
+MCP araç sunucuları (Sprint 4+) aynı araç tablosuna eklenecek.
+
+- **Kart → çalıştırma:** sistem prompt'u = kartın `system_prompt` dosyası (görevden göreve değişmez, önbelleğe
+  alınır); görev bilgisi ilk kullanıcı mesajında JSON olarak (başlık, yetenek, girdi, okunur/yazılır bölümler,
+  plan görevinde ofisteki yetenekler). Model: kartın `model`'i, yoksa `DEFAULT_MODEL` (`claude-opus-5-5`).
+  Çağrı: düşünme `adaptive`, `output_config.effort` = `LLM_EFFORT`, `max_tokens` 16000, otomatik önbellek
+  (`cache_control`), zorunlu `tool_choice` yok (bu modelde 400 döner; `auto` + `strict` şemalar).
+- **Ret (refusal) yedeği:** her istek `server-side-fallback-2026-07-01` betası ve `fallbacks: "default"` ile
+  gider; güvenlik sınıflandırıcısı reddederse API isteği aynı çağrıda önerilen modelle tekrar çalıştırır.
+  Yanıttaki `fallback` blokları ve düşünme blokları sonraki isteklere aynen geri gönderilir. Maliyet
+  `usage.iterations` üzerinden her denemenin kendi modelinin fiyatıyla hesaplanır. Zincirin tamamı reddederse
+  (`stop_reason: refusal`) görev yeniden denenmeden `failed` olur.
+- **Yerleşik araçlar** (`agents/tools.py`; API adı noktasız: `project_file__read`):
+
+  | kart adı | ne yapar | ne zaman sunulur |
+  |---|---|---|
+  | `project_file.read` | bölümün son revizyonu (bu görevde sahnelenmiş hâli önceliklidir) | kart `reads` boş değilse; yalnız o bölümler |
+  | `project_file.write` | bölümü baştan yazar; şemaya göre doğrular, hata modele `is_error` olarak döner | `writes` ∩ görevin `output_sections` boş değilse |
+  | `say` | `agent.speech` olayı (konuşma balonu) | kartta varsa |
+  | `task_board.propose_plan` | planı doğrular ve sahneler; hata mesajı geçerli yetenekleri listeler | kartta varsa ve görev `expects_plan` ise |
+
+  Her araç çağrısı otomatik bir `agent.status` (`working`, `activity` = "Proje Dosyası okunuyor: bom" gibi)
+  yayınlar. Model bilinmeyen/izinsiz bir araç ya da bölüm isterse hata mesajı alır, görev düşmez.
+- **Sınırlar:** token sınırı = min(kartın `limits.max_tokens_per_task`, görev bütçesi − önceki denemeler);
+  her çağrıdan sonra kontrol edilir, aşılırsa görev yeniden denenmeden `failed`. `limits.max_tool_calls`
+  aşılırsa da `failed`. Model görevi bitirmeden durursa (plan önerilmedi, zorunlu bölüm yazılmadı) en fazla
+  2 kez hatırlatılır; `input.optional_sections` içindeki bölümler zorunlu değildir.
+- **Hatalar:** ağ/aşırı yük/429 → yeniden denenebilir (`attempts` kadar); 4xx, kimlik bilgisi yok, refusal,
+  bütçe → kalıcı hata. Kimlik bilgisi: `.env` içinde `ANTHROPIC_API_KEY` (ya da `ant auth login`);
+  yoksa `LLM_MODE=fake`.
+- **Maliyet:** fiyat tablosu `llm/pricing.py` (USD / milyon token, liste fiyatı; bilinmeyen model varsayılan
+  modelin fiyatıyla ve `price_estimated: true`). Her çağrı bir `llm.call` olayıdır; görev bitince/düşünce
+  token ve maliyet görevin `used_tokens` / `cost_usd` alanlarına eklenir.
 
 ### İlk ajan kadrosu
 
@@ -273,7 +329,7 @@ Değerler formül olarak yazılır, sabit sayı olarak değil.
 | GET | `/api/projects/{id}` | |
 | GET | `/api/projects/{id}/tasks` | `seq` sırasıyla |
 | POST | `/api/projects/{id}/tasks` | `TaskSpec` listesi; geçersiz graf/yetenek → 422 |
-| POST | `/api/projects/{id}/prompt` | prompt çubuğu. Sprint 2: sabit demo görev ağacı (`board/demo_plan.py`); Sprint 3: Proje Müdürü |
+| POST | `/api/projects/{id}/prompt` | prompt çubuğu: `{text, uploads[]}` → tek planlama görevi (`PROMPT_CAPABILITY`, varsayılan `plan.decompose`); bu yetenekte ajan yoksa 422 |
 | GET | `/api/projects/{id}/events?after_id=&limit=&agent_id=&latest=` | `latest=true`: son `limit` olay |
 | GET | `/api/tasks/{id}` | |
 | GET | `/api/agents` | yüklü kartlar (ofis arayüzü için) |
@@ -299,6 +355,7 @@ kendi son uyguladığı olaydan daha eski bir olayla geri götürmez.
 | `project_file.updated` | `section, revision, task_id` |
 | `artifact.created` | `artifact_id, kind, name` (Sprint 4) |
 | `project.created` | `name, customer` |
+| `llm.call` | `agent_id, model(s), stop_reason, fallback_used, tools[], input/output/cache token'ları, total_tokens, cost_usd, price_estimated, task_used_tokens, task_cost_usd` (+ `simulated` sahte modda) |
 
 Ajan çalıştırıcısı araç çağrılarını izleyip otomatik `agent.status.activity` üretir;
 `agent.speech` için ajanın kısa bir "şu an ne yapıyorum" cümlesi yazmasını sağlayan hafif bir araç sunulur
@@ -323,7 +380,10 @@ Worker görev başlarken `working` (activity = görev başlığı), bitince `idl
 ## 9. Güvenlik, maliyet, gözlemlenebilirlik
 
 - Ajanlar yalnızca kartındaki araçları çağırabilir; dosya sistemi erişimi proje klasörüyle sınırlı.
-- Görev başına token ve araç çağrısı sınırı; proje başına günlük maliyet sınırı. Kullanım `events`'e yazılır.
+- Görev başına token ve araç çağrısı sınırı (§5.1); her LLM çağrısı `llm.call` olayı olarak yazılır, görev
+  satırında toplam token ve `cost_usd` tutulur. Arayüz: başlıkta proje toplamı, görev kartında görev maliyeti
+  (çalışan denemenin canlı harcaması dahil), ajan panelinde ajanın harcaması. Proje başına günlük maliyet
+  sınırı: Sprint 5.
 - Onay kapıları: güvenlik fonksiyonları, teklifin müşteriye gönderilmesi, mevcut kullanıcı dosyasının üzerine yazma.
 - Her LLM çağrısının prompt/yanıt özeti ve araç çağrıları denetim için saklanır.
 

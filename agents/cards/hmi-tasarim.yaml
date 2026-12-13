@@ -8,6 +8,7 @@ reads: [plc_ir, io_list]
 writes: [hmi_ir]
 workers: 1
 fake:
+  used_tokens: 28000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
   result_summary: "HMI ekran yapısı hazır"
   speech:

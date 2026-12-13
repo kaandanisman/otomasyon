@@ -6,14 +6,16 @@ they only talk to the board.
 """
 
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.board.errors import InvalidTaskGraphError, NotFoundError, UnknownCapabilityError
+from app.board.plan import PlanLimits, plan_problems
 from app.events.recorder import EventType, record_event
 from app.models import (
     ACTIVE_STATUSES,
@@ -25,7 +27,8 @@ from app.models import (
     Task,
     TaskStatus,
 )
-from app.project.service import write_section
+from app.project.service import latest_section, write_section
+from app.schemas.project_file import SectionValidationError, validate_section
 from app.schemas.task import TaskSpec
 
 BUDGET_EXCEEDED_ERROR = "Token bütçesi aşıldı ({used} / {budget})"
@@ -52,6 +55,7 @@ def task_payload(task: Task) -> dict[str, Any]:
         "output_sections": list(task.output_sections),
         "used_tokens": task.used_tokens,
         "budget_tokens": task.budget_tokens,
+        "cost_usd": float(task.cost_usd or 0),
         "requires_approval": task.requires_approval,
         "result_summary": task.result_summary,
         "error": task.error,
@@ -59,8 +63,11 @@ def task_payload(task: Task) -> dict[str, Any]:
 
 
 class Board:
-    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+    def __init__(
+        self, session_factory: sessionmaker[Session], plan_limits: PlanLimits | None = None
+    ) -> None:
         self._sessions = session_factory
+        self.plan_limits = plan_limits or PlanLimits()
 
     # ------------------------------------------------------------------ projects
 
@@ -115,72 +122,82 @@ class Board:
         with self._sessions.begin() as s:
             if s.get(Project, project_id) is None:
                 raise NotFoundError(f"Proje bulunamadı: {project_id}")
-
-            ids_by_key: dict[str, uuid.UUID] = {}
-            for spec in specs:
-                if spec.key is not None:
-                    if spec.key in ids_by_key:
-                        raise InvalidTaskGraphError(f"Yinelenen görev anahtarı: {spec.key}")
-                    ids_by_key[spec.key] = uuid.uuid4()
-            new_ids = [ids_by_key[sp.key] if sp.key is not None else uuid.uuid4() for sp in specs]
-            new_id_set = set(new_ids)
-
-            resolved_deps: list[list[uuid.UUID]] = []
-            external: set[uuid.UUID] = set()
-            for spec, task_id in zip(specs, new_ids, strict=True):
-                deps: list[uuid.UUID] = []
-                for ref in spec.depends_on:
-                    dep_id = ids_by_key.get(ref) or _parse_uuid(ref)
-                    if dep_id is None:
-                        raise InvalidTaskGraphError(
-                            f"'{spec.title}': bilinmeyen bağımlılık {ref!r}"
-                        )
-                    if dep_id == task_id:
-                        raise InvalidTaskGraphError(f"'{spec.title}' kendisine bağımlı olamaz")
-                    if dep_id not in new_id_set:
-                        external.add(dep_id)
-                    if dep_id not in deps:
-                        deps.append(dep_id)
-                resolved_deps.append(deps)
-
-            external_status = self._external_dependency_status(s, project_id, external)
-            parents = {sp.parent_id for sp in specs if sp.parent_id is not None}
-            self._check_parents(s, project_id, parents)
-            _check_acyclic(new_ids, resolved_deps)
-
-            tasks: list[Task] = []
-            for spec, task_id, deps in zip(specs, new_ids, resolved_deps, strict=True):
-                waiting = [d for d in deps if d in new_id_set or external_status[d] != "done"]
-                task = Task(
-                    id=task_id,
-                    project_id=project_id,
-                    parent_id=spec.parent_id,
-                    title=spec.title,
-                    capability=spec.capability,
-                    input=spec.input,
-                    output_sections=[sec.value for sec in spec.output_sections],
-                    depends_on=deps,
-                    status=TaskStatus.pending if waiting else TaskStatus.ready,
-                    priority=spec.priority,
-                    max_attempts=spec.max_attempts,
-                    budget_tokens=spec.budget_tokens,
-                    requires_approval=spec.requires_approval,
-                )
-                s.add(task)
-                tasks.append(task)
-            s.flush()
-            for task in tasks:
-                record_event(
-                    s,
-                    project_id=project_id,
-                    task_id=task.id,
-                    type=EventType.TASK_CREATED,
-                    payload=task_payload(task),
-                )
-            s.flush()
+            tasks = self._create_tasks(s, project_id, specs)
             for task in tasks:
                 s.refresh(task)
             return tasks
+
+    def _create_tasks(
+        self,
+        s: Session,
+        project_id: uuid.UUID,
+        specs: Sequence[TaskSpec],
+        *,
+        agent_id: str | None = None,
+    ) -> list[Task]:
+        """Insert a validated batch inside the caller's transaction."""
+        ids_by_key: dict[str, uuid.UUID] = {}
+        for spec in specs:
+            if spec.key is not None:
+                if spec.key in ids_by_key:
+                    raise InvalidTaskGraphError(f"Yinelenen görev anahtarı: {spec.key}")
+                ids_by_key[spec.key] = uuid.uuid4()
+        new_ids = [ids_by_key[sp.key] if sp.key is not None else uuid.uuid4() for sp in specs]
+        new_id_set = set(new_ids)
+
+        resolved_deps: list[list[uuid.UUID]] = []
+        external: set[uuid.UUID] = set()
+        for spec, task_id in zip(specs, new_ids, strict=True):
+            deps: list[uuid.UUID] = []
+            for ref in spec.depends_on:
+                dep_id = ids_by_key.get(ref) or _parse_uuid(ref)
+                if dep_id is None:
+                    raise InvalidTaskGraphError(f"'{spec.title}': bilinmeyen bağımlılık {ref!r}")
+                if dep_id == task_id:
+                    raise InvalidTaskGraphError(f"'{spec.title}' kendisine bağımlı olamaz")
+                if dep_id not in new_id_set:
+                    external.add(dep_id)
+                if dep_id not in deps:
+                    deps.append(dep_id)
+            resolved_deps.append(deps)
+
+        external_status = self._external_dependency_status(s, project_id, external)
+        parents = {sp.parent_id for sp in specs if sp.parent_id is not None}
+        self._check_parents(s, project_id, parents)
+        _check_acyclic(new_ids, resolved_deps)
+
+        tasks: list[Task] = []
+        for spec, task_id, deps in zip(specs, new_ids, resolved_deps, strict=True):
+            waiting = [d for d in deps if d in new_id_set or external_status[d] != "done"]
+            task = Task(
+                id=task_id,
+                project_id=project_id,
+                parent_id=spec.parent_id,
+                title=spec.title,
+                capability=spec.capability,
+                input=spec.input,
+                output_sections=[sec.value for sec in spec.output_sections],
+                depends_on=deps,
+                status=TaskStatus.pending if waiting else TaskStatus.ready,
+                priority=spec.priority,
+                max_attempts=spec.max_attempts,
+                budget_tokens=spec.budget_tokens,
+                requires_approval=spec.requires_approval,
+            )
+            s.add(task)
+            tasks.append(task)
+        s.flush()
+        for task in tasks:
+            record_event(
+                s,
+                project_id=project_id,
+                task_id=task.id,
+                agent_id=agent_id,
+                type=EventType.TASK_CREATED,
+                payload=task_payload(task),
+            )
+        s.flush()
+        return tasks
 
     def get_task(self, task_id: uuid.UUID) -> Task:
         with self._sessions() as s:
@@ -270,11 +287,16 @@ class Board:
         result_summary: str,
         outputs: Mapping[ProjectSection, Any] | None = None,
         used_tokens: int = 0,
+        cost_usd: float = 0.0,
+        new_tasks: Sequence[TaskSpec] = (),
+        known_capabilities: Collection[str] | None = None,
     ) -> TaskStatus | None:
-        """Finish a task: write its outputs and release dependents.
+        """Finish a task: write its outputs, add its child tasks, release dependents.
 
         Returns the new status, or None if the worker no longer owns the task (its
-        result is discarded). Exceeding the token budget fails the task.
+        result is discarded). Exceeding the token budget, writing a section the task
+        did not declare, invalid section data or an invalid plan fail the task; nothing
+        of a failed result is written.
         """
         outputs = outputs or {}
         with self._sessions.begin() as s:
@@ -282,33 +304,16 @@ class Board:
             if task is None:
                 return None
             agent_id = task.assigned_agent
-            task.used_tokens += used_tokens
+            self._charge(task, used_tokens, cost_usd)
             task.lease_expires_at = None
 
-            if task.used_tokens > task.budget_tokens:
-                self._finish(
-                    s,
-                    task,
-                    TaskStatus.failed,
-                    error=BUDGET_EXCEEDED_ERROR.format(
-                        used=task.used_tokens, budget=task.budget_tokens
-                    ),
-                )
+            try:
+                validated = self._check_result(s, task, outputs, new_tasks, known_capabilities)
+            except _ResultRejectedError as exc:
+                self._finish(s, task, TaskStatus.failed, error=str(exc))
                 return task.status
 
-            undeclared = sorted(
-                sec.value for sec in outputs if sec.value not in task.output_sections
-            )
-            if undeclared:
-                self._finish(
-                    s,
-                    task,
-                    TaskStatus.failed,
-                    error=f"Görevin yazma izni olmayan bölüm(ler): {', '.join(undeclared)}",
-                )
-                return task.status
-
-            for section, data in outputs.items():
+            for section, data in validated.items():
                 write_section(
                     s,
                     project_id=task.project_id,
@@ -317,6 +322,9 @@ class Board:
                     task_id=task.id,
                     agent_id=agent_id,
                 )
+            if new_tasks:
+                children = [sp.model_copy(update={"parent_id": task.id}) for sp in new_tasks]
+                self._create_tasks(s, task.project_id, children, agent_id=agent_id)
             task.result_summary = result_summary
             task.error = None
 
@@ -348,6 +356,7 @@ class Board:
         *,
         error: str,
         used_tokens: int = 0,
+        cost_usd: float = 0.0,
         retryable: bool = True,
     ) -> TaskStatus | None:
         """Report a failed run. Retries (back to `ready`) while attempts remain."""
@@ -355,7 +364,7 @@ class Board:
             task = self._owned(s, task_id, worker_id, ACTIVE_STATUSES)
             if task is None:
                 return None
-            task.used_tokens += used_tokens
+            self._charge(task, used_tokens, cost_usd)
             task.lease_expires_at = None
             if task.used_tokens > task.budget_tokens:
                 error = BUDGET_EXCEEDED_ERROR.format(
@@ -484,7 +493,112 @@ class Board:
                 payload={"agent_id": agent_id, "text": text[:280]},
             )
 
+    # ------------------------------------------------------------- project file
+
+    def read_section(
+        self, project_id: uuid.UUID, section: ProjectSection
+    ) -> tuple[int, Any] | None:
+        """Latest (revision, data) of a Project File section, or None if never written."""
+        with self._sessions() as s:
+            revision = latest_section(s, project_id=project_id, section=section)
+            return None if revision is None else (revision.revision, revision.data)
+
+    # ------------------------------------------------------------------- llm usage
+
+    def record_llm_call(
+        self,
+        *,
+        project_id: uuid.UUID,
+        task_id: uuid.UUID,
+        agent_id: str,
+        usage: Mapping[str, Any],
+    ) -> None:
+        """Audit one model call (model, tokens, cost, tools) as an `llm.call` event."""
+        with self._sessions.begin() as s:
+            record_event(
+                s,
+                project_id=project_id,
+                task_id=task_id,
+                agent_id=agent_id,
+                type=EventType.LLM_CALL,
+                payload={"agent_id": agent_id, **usage},
+            )
+
     # ------------------------------------------------------------------ internals
+
+    @staticmethod
+    def _charge(task: Task, used_tokens: int, cost_usd: float) -> None:
+        task.used_tokens += used_tokens
+        task.cost_usd = (task.cost_usd or Decimal(0)) + Decimal(str(round(cost_usd, 6)))
+
+    def _check_result(
+        self,
+        s: Session,
+        task: Task,
+        outputs: Mapping[ProjectSection, Any],
+        new_tasks: Sequence[TaskSpec],
+        known_capabilities: Collection[str] | None,
+    ) -> dict[ProjectSection, Any]:
+        """Validate a finished run; returns normalised outputs or raises _ResultRejectedError."""
+        if task.used_tokens > task.budget_tokens:
+            raise _ResultRejectedError(
+                BUDGET_EXCEEDED_ERROR.format(used=task.used_tokens, budget=task.budget_tokens)
+            )
+        undeclared = sorted(sec.value for sec in outputs if sec.value not in task.output_sections)
+        if undeclared:
+            raise _ResultRejectedError(
+                f"Görevin yazma izni olmayan bölüm(ler): {', '.join(undeclared)}"
+            )
+        validated: dict[ProjectSection, Any] = {}
+        for section, data in outputs.items():
+            try:
+                validated[section] = validate_section(section, data)
+            except SectionValidationError as exc:
+                raise _ResultRejectedError(str(exc)) from exc
+        if new_tasks:
+            self._check_plan(s, task, new_tasks, known_capabilities)
+        return validated
+
+    def _check_plan(
+        self,
+        s: Session,
+        task: Task,
+        new_tasks: Sequence[TaskSpec],
+        known_capabilities: Collection[str] | None,
+    ) -> None:
+        limits = self.plan_limits
+        caps = (
+            known_capabilities
+            if known_capabilities is not None
+            else {sp.capability for sp in new_tasks}
+        )
+        problems = plan_problems(list(new_tasks), known_capabilities=caps, limits=limits)
+        depth = self._depth(s, task) + 1
+        if depth > limits.max_task_depth:
+            problems.append(
+                f"Görev ağacı çok derin: alt görevler {depth}. seviyede olur "
+                f"(en fazla {limits.max_task_depth})"
+            )
+        existing = s.scalar(
+            select(func.count()).select_from(Task).where(Task.project_id == task.project_id)
+        )
+        if (existing or 0) + len(new_tasks) > limits.max_tasks_per_project:
+            problems.append(
+                f"Projedeki görev sayısı sınırı aşılır: {existing} + {len(new_tasks)} "
+                f"(en fazla {limits.max_tasks_per_project})"
+            )
+        if problems:
+            raise _ResultRejectedError("Plan reddedildi: " + "; ".join(problems))
+
+    @staticmethod
+    def _depth(s: Session, task: Task) -> int:
+        """1 for a root task, 2 for its children, ..."""
+        depth = 1
+        parent_id = task.parent_id
+        while parent_id is not None and depth <= 64:
+            depth += 1
+            parent_id = s.scalar(select(Task.parent_id).where(Task.id == parent_id))
+        return depth
 
     @staticmethod
     def _owned(
@@ -584,6 +698,10 @@ class Board:
             raise InvalidTaskGraphError(
                 "Bu projede olmayan üst görev(ler): " + ", ".join(sorted(map(str, missing)))
             )
+
+
+class _ResultRejectedError(Exception):
+    """A run's result cannot be accepted; the task fails with this message."""
 
 
 def _parse_uuid(value: str) -> uuid.UUID | None:

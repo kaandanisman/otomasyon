@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -30,6 +30,21 @@ class Settings(BaseSettings):
     cards_dir: Path = REPO_ROOT / "agents" / "cards"
     lease_seconds: float = 30.0
     poll_interval_seconds: float = 1.0
+
+    # LLM runtime (docs/TASARIM.md §5.3). `fake`: claude cards run their `fake` block
+    # instead of calling the API (development without a key, e2e tests).
+    llm_mode: Literal["live", "fake"] = "live"
+    default_model: str = "claude-opus-5-5"
+    llm_max_tokens: int = 16_000
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+
+    # The prompt bar creates one task with this capability (the Proje Müdürü plans it).
+    prompt_capability: str = "plan.decompose"
+
+    # Plan limits for tasks created by agents (Proje Müdürü).
+    max_tasks_per_plan: int = 25
+    max_tasks_per_project: int = 200
+    max_task_depth: int = 3
 
     @field_validator("cors_origins", mode="before")
     @classmethod

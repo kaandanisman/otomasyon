@@ -24,6 +24,9 @@ interface TrackedTask {
   lastEventId: number;
   createdEventId: number;
   updatedTs: string;
+  /** LLM spend of the attempt in progress (llm.call events since the last task update). */
+  runCostUsd: number;
+  runTokens: number;
 }
 
 export type Connection = "idle" | "connecting" | "replaying" | "live" | "offline";
@@ -98,7 +101,19 @@ export const useOffice = create<OfficeState>((set) => ({
             lastEventId: e.id,
             createdEventId: prev?.createdEventId ?? e.id,
             updatedTs: e.ts,
+            // The update commits the attempt's spend into task.cost_usd / used_tokens.
+            runCostUsd: 0,
+            runTokens: 0,
           };
+        } else if (e.type === "llm.call" && e.task_id) {
+          const prev = tasks[e.task_id];
+          if (prev && prev.lastEventId < e.id) {
+            tasks[e.task_id] = {
+              ...prev,
+              runCostUsd: prev.runCostUsd + Number(e.data.cost_usd ?? 0),
+              runTokens: prev.runTokens + Number(e.data.total_tokens ?? 0),
+            };
+          }
         } else if (e.type === "agent.status" && e.agent_id) {
           const prev = agentLive[e.agent_id];
           if (prev && prev.lastEventId > e.id) continue;
@@ -131,5 +146,21 @@ export const useOffice = create<OfficeState>((set) => ({
 
 export const orderedTasks = (tasks: Record<string, TrackedTask>) =>
   Object.values(tasks).sort((a, b) => a.createdEventId - b.createdEventId);
+
+/** Spend of a task so far, including the attempt in progress. */
+export const taskCost = (t: TrackedTask) => ({
+  usd: (t.task.cost_usd ?? 0) + t.runCostUsd,
+  tokens: t.task.used_tokens + t.runTokens,
+});
+
+export function totalCost(tracked: TrackedTask[]) {
+  return tracked.reduce(
+    (acc, t) => {
+      const c = taskCost(t);
+      return { usd: acc.usd + c.usd, tokens: acc.tokens + c.tokens };
+    },
+    { usd: 0, tokens: 0 },
+  );
+}
 
 export type { TrackedTask };

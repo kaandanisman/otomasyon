@@ -18,8 +18,10 @@ from pydantic import (
     model_validator,
 )
 
+from app.agents.tool_names import BUILTIN_TOOLS
 from app.models import ProjectSection
 from app.schemas.common import Capability
+from app.schemas.task import TaskSpec
 
 AgentId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]*$", max_length=64)]
 Runtime = Literal["fake", "claude"]
@@ -46,6 +48,8 @@ class FakeBehavior(BaseModel):
     speech: list[str] = Field(default_factory=list)
     # Test hook: fail this many times before succeeding.
     fail_times: int = Field(default=0, ge=0)
+    # Child tasks the run creates (a fake Proje Müdürü's plan); keys link dependencies.
+    new_tasks: list[TaskSpec] = Field(default_factory=list)
 
 
 class AgentCard(BaseModel):
@@ -69,10 +73,22 @@ class AgentCard(BaseModel):
 
     @model_validator(mode="after")
     def _runtime_config(self) -> "AgentCard":
+        # A claude card may also carry a `fake` block: it runs instead of the model when
+        # LLM_MODE=fake (development without an API key, browser tests).
         if self.runtime == "fake" and self.fake is None:
             self.fake = FakeBehavior()
-        if self.runtime == "claude" and self.fake is not None:
-            raise ValueError("'fake' bölümü yalnızca runtime: fake olan kartlarda kullanılabilir")
+        if self.runtime == "claude":
+            if self.system_prompt is None:
+                raise ValueError("runtime: claude olan kartın system_prompt dosyası olmalı")
+            unknown = sorted(set(self.tools) - BUILTIN_TOOLS)
+            if unknown:
+                raise ValueError(
+                    "çalışma ortamında olmayan araç(lar): "
+                    + ", ".join(unknown)
+                    + " (mevcut: "
+                    + ", ".join(sorted(BUILTIN_TOOLS))
+                    + ")"
+                )
         if len(set(self.capabilities)) != len(self.capabilities):
             raise ValueError("capabilities listesinde tekrar var")
         return self

@@ -1,17 +1,38 @@
-# Proje Müdürü: prompt'u görevlere böler, sonuçları izler.
-# Sprint 1-2: sahte (fake) çalışma ortamı. Sprint 3'te runtime: claude olacak.
+# Proje Müdürü: prompt'u görev ağacına böler (plan.decompose), sonuçları gözden geçirir.
+# LLM_MODE=fake iken `fake` bölümü çalışır: sabit bir görev ağacı üretir (anahtarsız geliştirme).
 id: proje-muduru
 name: "Kerem — Proje Müdürü"
 room: yonetim
 avatar: manager_1
-runtime: fake
+runtime: claude
+# model: boşsa DEFAULT_MODEL (claude-opus-5-5)
+system_prompt: prompts/proje-muduru.md
 capabilities: [plan.decompose, plan.review]
 reads: ["*"]
 writes: [open_questions]
+tools:
+  - project_file.read
+  - project_file.write
+  - say
+  - task_board.propose_plan
+limits:
+  max_tokens_per_task: 150000
+  max_tool_calls: 20
 workers: 1
 fake:
+  used_tokens: 12000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 2
-  result_summary: "Plan gözden geçirildi"
+  result_summary: "Talep 9 göreve bölündü"
   speech:
     - "Talebi okuyorum: {title}"
     - "İşi görevlere bölüyorum"
+  new_tasks:
+    - {key: oku, title: "Proje dosyalarını oku", capability: project.read, output_sections: [meta, process]}
+    - {key: bom, title: "Malzeme listesini (BOM) çıkar", capability: bom.extract, depends_on: [oku], output_sections: [bom]}
+    - {key: arastir, title: "Eksik datasheet'leri araştır", capability: research.component, depends_on: [bom], output_sections: [notes]}
+    - {key: fiyat, title: "BOM'u fiyatlandır, teklif hazırla", capability: pricing.quote, depends_on: [bom, arastir], output_sections: [quote]}
+    - {key: io, title: "I/O listesini çıkar", capability: io.extract, depends_on: [oku], output_sections: [io_list, devices]}
+    - {key: plc_tasarim, title: "PLC yazılımını tasarla", capability: plc.design, depends_on: [io], output_sections: [plc_ir]}
+    - {key: plc_uret, title: "PLC kodunu üret", capability: plc.generate, depends_on: [plc_tasarim]}
+    - {key: hmi, title: "HMI ekranlarını tasarla", capability: hmi.design, depends_on: [plc_uret], output_sections: [hmi_ir]}
+    - {key: gozden, title: "Sonuçları gözden geçir, özet çıkar", capability: plan.review, depends_on: [fiyat, hmi]}

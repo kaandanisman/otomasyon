@@ -13,6 +13,7 @@ dependencies = [
     "pydantic-settings>=2.6",
     "redis>=5.2",
     "pyyaml>=6.0.4",
+    "anthropic>=2.20.0",
 ]
 
 [dependency-groups]
@@ -30,7 +31,7 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers -m 'not live'"
 markers = [
     "live: gerçek LLM/API çağrısı yapan testler (varsayılan olarak çalışmaz, -m live ile çalıştır)",
 ]

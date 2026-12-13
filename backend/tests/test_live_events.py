@@ -94,7 +94,7 @@ def test_websocket_unknown_project_is_closed(client: TestClient) -> None:
     assert exc.value.code == 4404
 
 
-def test_prompt_creates_demo_task_tree(client: TestClient) -> None:
+def test_prompt_needs_a_planner(client: TestClient) -> None:
     project_id = client.post("/api/projects", json={"name": "Prompt"}).json()["id"]
     r = client.post(
         f"/api/projects/{project_id}/prompt",
@@ -112,11 +112,10 @@ def test_prompt_with_roster_cards(board: Board) -> None:
         project_id = c.post("/api/projects", json={"name": "Prompt"}).json()["id"]
         r = c.post(f"/api/projects/{project_id}/prompt", json={"text": "Teklif hazırla"})
     assert r.status_code == 201, r.text
-    tasks = r.json()
-    assert len(tasks) == 10
-    assert [t["status"] for t in tasks].count("ready") == 1
-    assert tasks[0]["capability"] == "plan.decompose"
-    assert all(t["input"]["prompt"] == "Teklif hazırla" for t in tasks)
+    [task] = r.json()
+    # One planning task; the Proje Müdürü turns it into the task tree (Sprint 3).
+    assert task["capability"] == "plan.decompose" and task["status"] == "ready"
+    assert task["input"]["prompt"] == "Teklif hazırla" and task["input"]["expects_plan"]
 
 
 def test_fake_agent_speaks_and_reports_status(board: Board, tmp_path: Any) -> None:

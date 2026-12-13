@@ -45,6 +45,8 @@ export interface TaskSummary {
   output_sections: string[];
   used_tokens: number;
   budget_tokens: number;
+  /** USD, committed attempts only (live spend of a running attempt comes from llm.call). */
+  cost_usd: number;
   requires_approval: boolean;
   result_summary: string | null;
   error: string | null;

@@ -13,6 +13,7 @@ limits:
   max_tool_calls: 60
 workers: 1
 fake:
+  used_tokens: 18000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
   result_summary: "BOM fiyatlandırıldı, taslak teklif hazır"
   speech:

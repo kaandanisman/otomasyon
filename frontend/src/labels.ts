@@ -62,6 +62,17 @@ export function avatarColor(agentId: string): string {
 export const timeOf = (ts: string) =>
   new Date(ts).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+export function formatUsd(usd: number): string {
+  return usd.toLocaleString("tr-TR", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: usd > 0 && usd < 1 ? 4 : 2,
+    maximumFractionDigits: usd > 0 && usd < 1 ? 4 : 2,
+  });
+}
+
+export const formatTokens = (n: number) => n.toLocaleString("tr-TR");
+
 export function describeEvent(e: OfficeEvent): string {
   switch (e.type) {
     case "project.created":
@@ -85,6 +96,14 @@ export function describeEvent(e: OfficeEvent): string {
       return `Onay istendi: ${String(e.data.question ?? "")}`;
     case "approval.resolved":
       return `Onay kararı: ${String(e.data.decision ?? "")}`;
+    case "llm.call": {
+      const tools = (e.data.tools as string[] | undefined) ?? [];
+      return (
+        `Model çağrısı (${String(e.data.model)}): ${formatTokens(Number(e.data.total_tokens ?? 0))} token, ` +
+        `${formatUsd(Number(e.data.cost_usd ?? 0))}` +
+        (tools.length ? ` → ${tools.join(", ")}` : "")
+      );
+    }
     default:
       return e.type;
   }

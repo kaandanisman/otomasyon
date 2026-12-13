@@ -149,12 +149,14 @@ def test_complete_writes_project_file_revisions(board: Board, project_id: uuid.U
         t = claim(board)
         assert t is not None
         board.start(t.id, "w1")
-        board.complete(t.id, "w1", result_summary="ok", outputs={ProjectSection.meta: {"n": n}})
+        board.complete(
+            t.id, "w1", result_summary="ok", outputs={ProjectSection.meta: {"notes": f"n{n}"}}
+        )
     with get_sessionmaker()() as s:
         revs = s.scalars(select(ProjectFileRevision).order_by(ProjectFileRevision.revision)).all()
     assert [(r.section, r.revision, r.data) for r in revs] == [
-        (ProjectSection.meta, 1, {"n": 1}),
-        (ProjectSection.meta, 2, {"n": 2}),
+        (ProjectSection.meta, 1, {"notes": "n1", "standards": []}),
+        (ProjectSection.meta, 2, {"notes": "n2", "standards": []}),
     ]
     assert all(r.written_by_agent == "ajan" for r in revs)
 
