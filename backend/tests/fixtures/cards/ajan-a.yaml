@@ -1,0 +1,9 @@
+id: ajan-a
+name: "Test A — Okuma/Araştırma"
+room: yonetim
+runtime: fake
+capabilities: [project.read, research.component, plan.review]
+writes: [meta, notes]
+fake:
+  duration_seconds: 0.3
+  result_summary: "A bitti"

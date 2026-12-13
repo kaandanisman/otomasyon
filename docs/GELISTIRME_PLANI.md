@@ -18,19 +18,22 @@ sonra gerçek ajanlar. En hızlı iş değeri veren modül BOM + fiyatlandırma 
 **Bitti sayılır:** `docker compose up -d`, backend ve frontend tek komutlarla açılıyor; `pytest` yeşil. ✅ (2026-12-13)
 
 ## Sprint 1 — Görev panosu ve ajan kayıt sistemi (LLM yok)
-- [ ] Modeller: Project, Task, Event, Approval, ProjectFile revizyonları
-- [ ] Board servisi: görev oluşturma, `depends_on` çözme, atomik claim (`FOR UPDATE SKIP LOCKED`), lease + heartbeat,
+- [x] Modeller: Project, Task, Event, Approval, ProjectFile revizyonları
+- [x] Board servisi: görev oluşturma, `depends_on` çözme, atomik claim (`FOR UPDATE SKIP LOCKED`), lease + heartbeat,
       lease dolunca geri alma, `max_attempts`
-- [ ] Ajan kartı YAML şeması + yükleyici + doğrulama (hatalı kart açılışta net hata verir)
-- [ ] Worker süreci: kartı alır, uygun görevi üstlenir, çalıştırır. Bu sprintte **sahte ajanlar** (bekleyip
+- [x] Ajan kartı YAML şeması + yükleyici + doğrulama (hatalı kart açılışta net hata verir)
+- [x] Worker süreci: kartı alır, uygun görevi üstlenir, çalıştırır. Bu sprintte **sahte ajanlar** (bekleyip
       sabit sonuç yazan) kullanılır
-- [ ] REST: proje oluştur, görev listesi, görev detayı; olaylar `events` tablosuna yazılıyor
+- [x] REST: proje oluştur, görev listesi, görev detayı; olaylar `events` tablosuna yazılıyor
 
 **Bitti sayılır:**
-- 3 sahte ajan, 10 görevlik bağımlılık ağacını doğru sırayla ve paralel dallarla bitiriyor (entegrasyon testi).
-- Aynı görevi iki worker asla birlikte üstlenmiyor (eşzamanlılık testi, 20 worker).
-- Worker'ı öldürünce görev lease sonrası başka worker'a geçiyor (test).
-- Yeni sahte ajan sadece YAML ekleyerek devreye giriyor.
+- [x] 3 sahte ajan, 10 görevlik bağımlılık ağacını doğru sırayla ve paralel dallarla bitiriyor (entegrasyon testi).
+- [x] Aynı görevi iki worker asla birlikte üstlenmiyor (eşzamanlılık testi, 20 worker).
+- [x] Worker'ı öldürünce görev lease sonrası başka worker'a geçiyor (test).
+- [x] Yeni sahte ajan sadece YAML ekleyerek devreye giriyor.
+
+✅ (2026-12-13) Testler: `backend/tests/test_sprint1_acceptance.py`. Eşzamanlılık testlerinin `FOR UPDATE SKIP LOCKED`
+kaldırıldığında kırıldığı ayrıca doğrulandı.
 
 ## Sprint 2 — Canlı dijital ofis arayüzü
 - [ ] Redis pub/sub → WebSocket yayını, `TASARIM.md` §7'deki olay tipleri

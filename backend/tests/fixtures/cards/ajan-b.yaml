@@ -1,0 +1,11 @@
+id: ajan-b
+name: "Test B — BOM/Fiyat"
+room: muhasebe
+runtime: fake
+capabilities: [bom.extract, pricing.quote]
+writes: [bom, quote]
+fake:
+  duration_seconds: 0.3
+  result_summary: "B bitti"
+  outputs:
+    bom: {items: []}

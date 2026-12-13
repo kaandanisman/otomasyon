@@ -63,6 +63,12 @@ Bölümler:
 - `hmi_ir` — HMI ekranlarının ara formatı
 - `quote` — teklif özeti (malzeme, işçilik, mühendislik, marj, kur)
 - `open_questions` — ajanların kullanıcıya sorduğu, cevap bekleyen sorular
+- `notes` — araştırma notları ve kaynaklar (ör. `arastirmaci` çıktıları)
+
+Tablo: `project_file_revisions(id, project_id, section, revision, written_by_task, written_by_agent, data, created_at)`,
+`(project_id, section, revision)` tekil. Aynı bölüme eşzamanlı yazanlar `pg_advisory_xact_lock` ile sıralanır;
+revizyon numaraları boşluksuz artar. Görev yalnızca kendi `output_sections` listesindeki bölümlere yazabilir;
+başka bölüme yazmaya çalışan görev `failed` olur.
 
 Örnek `io_list` öğesi:
 ```json
@@ -100,14 +106,16 @@ Bölümler:
 | alan | tip | not |
 |---|---|---|
 | id | uuid | |
+| seq | bigint | monoton oluşturma sırası; aynı transaction'da oluşan görevlerin kararlı sıralaması |
 | project_id | uuid | |
 | parent_id | uuid? | Proje Müdürü'nün böldüğü üst görev |
 | title | text | Türkçe, arayüzde görünür |
 | capability | text | gerekli yetenek, ör. `bom.extract`, `pricing.quote`, `plc.generate` |
 | input | jsonb | parametreler + okunacak Proje Dosyası bölümleri |
 | output_sections | text[] | yazacağı bölümler |
-| depends_on | uuid[] | |
+| depends_on | uuid[] | GIN indeksli (`@>` ile bağımlılar bulunur) |
 | status | enum | aşağıda |
+| priority | int | büyük olan önce üstlenilir; eşitse `seq` sırası (FIFO) |
 | assigned_agent | text? | ajan kart id'si |
 | worker_id | text? | |
 | lease_expires_at | timestamptz? | |
@@ -116,10 +124,15 @@ Bölümler:
 | result_summary | text? | arayüzde gösterilen kısa özet |
 | error | text? | |
 | requires_approval | bool | |
+| created_at / updated_at / started_at / finished_at | timestamptz | `started_at`, `finished_at` DB saati (`clock_timestamp()`) |
+
+Enum'lar PostgreSQL native enum değil, `VARCHAR + CHECK` olarak tutulur (migration'lar sade kalsın).
 
 ### 3.4 Diğer tablolar
-- `events` — `id, project_id, task_id?, agent_id?, type, payload jsonb, created_at` (yalnız ekleme)
-- `approvals` — `id, task_id, question, options jsonb, decision?, decided_by?, decided_at?`
+- `events` — `id bigint identity, project_id, task_id?, agent_id?, type, payload jsonb, created_at` (yalnız ekleme).
+  Olay, anlattığı durum değişikliğiyle **aynı transaction'da** yazılır; `id` sırası olay sırasıdır
+  (`GET /api/projects/{id}/events?after_id=` ile kaldığı yerden okunur).
+- `approvals` — `id, task_id, question, options jsonb, decision?, comment?, decided_by?, decided_at?`
 - `artifacts` — üretilen dosyalar (Excel, SCL, XML, zip): `id, project_id, task_id, kind, path, created_at`
 - `uploads` — kullanıcının yüklediği dosyalar
 
@@ -142,24 +155,42 @@ FOR UPDATE SKIP LOCKED
 LIMIT 1;
 -- aynı transaction içinde: status='claimed', assigned_agent, worker_id, lease_expires_at = now() + lease
 ```
-- Worker çalışırken lease'i heartbeat ile uzatır. Lease dolan görevleri bir arka plan işi `ready`'e geri alır.
+- `attempts` üstlenme anında artar. Worker çalışırken lease'i heartbeat ile uzatır (lease/3 aralıkla);
+  heartbeat `false` dönerse lease kaybedilmiştir, worker işi bırakır ve sonucu board tarafından reddedilir
+  (`complete`/`fail` yalnızca görevi elinde tutan `worker_id` için çalışır).
+- Lease dolan görevleri geri alma (`reclaim_expired`) şimdilik **her worker'ın her üstlenme denemesinden önce**
+  çalışır (`SKIP LOCKED` ile, ayrı bir süreç gerekmez). `attempts < max_attempts` ise `ready`, değilse `failed`.
+- Hata: executor hatası `attempts < max_attempts` ise görevi `ready`'e döndürür; `retryable=False` hatalar ve
+  bütçe aşımı doğrudan `failed` olur.
 - Bir görev `done` olunca, ona bağımlı görevler kontrol edilir ve koşulu sağlayanlar `ready` yapılır;
-  Redis'e `task.ready` sinyali atılır.
+  Redis'e `task.ready` sinyali atılır. (Sprint 1: worker'lar kısa aralıklı yoklama yapar; Redis sinyali Sprint 2'de.)
+- Görevler toplu oluşturulur (`TaskSpec` listesi). Toplu içinde birbirine `key` ile, mevcut görevlere id ile
+  bağlanılır. Oluşturma tek transaction'dır: döngü, kendine bağımlılık, bilinmeyen/başka projedeki bağımlılık,
+  başarısız göreve bağımlılık veya hiçbir kartta olmayan yetenek varsa **hiçbiri** oluşturulmaz.
+- Başarısız bir görevin bağımlıları `pending` kalır (Sprint 5: kullanıcıya gösterme / yeniden deneme).
 - Proje Müdürü bir görevin sonucuna göre **yeni görevler ekleyebilir** (ör. okuyucu eksik datasheet bulursa
   araştırma görevi). Döngüye girmeyi önlemek için proje başına görev sayısı ve derinlik sınırı vardır.
 
 ## 5. Ajan kartları ve kayıt sistemi
 
-Her ajan `agents/cards/<id>.yaml` dosyasıdır. Backend açılışta kartları okur ve doğrular;
-her kart için ayarlanan sayıda worker başlatılır. **Yeni ajan = yeni kart + prompt dosyası.**
+Her ajan `agents/cards/<id>.yaml` dosyasıdır (dosya adı = `id`). Backend açılışta kartları okur ve doğrular;
+hatalı kartta **açılmaz** ve tüm hataları dosya + alan adıyla tek mesajda listeler (bilinmeyen alan da hatadır).
+`app.agents.supervisor` her kart için `workers` adet worker süreci başlatır ve çökeni yeniden başlatır.
+**Yeni ajan = yeni kart + prompt dosyası.**
+
+`runtime` alanı görevi hangi executor'ın çalıştıracağını seçer: `fake` (bekler, sabit sonuç yazar; Sprint 1–2)
+veya `claude` (Claude Agent SDK; Sprint 3). Seçim ajan id'sine göre değil yalnızca `runtime`'a göre yapılır.
+`fake` kartları isteğe bağlı bir `fake:` bloğu taşır: `duration_seconds`, `result_summary`, `used_tokens`,
+`outputs` (bölüm başına eklenecek veri), `fail_times` (testler için: ilk N denemede hata).
 
 ```yaml
 id: fiyatlandirma
 name: "Ayşe — Fiyatlandırma"
 room: muhasebe            # ofiste oturduğu oda
 avatar: accountant_1
+runtime: claude            # claude | fake
 model: claude-sonnet-5-5
-system_prompt: prompts/fiyatlandirma.md
+system_prompt: prompts/fiyatlandirma.md   # agents/ klasörüne göre; dosya yoksa kart reddedilir
 capabilities:
   - pricing.quote
 reads: [meta, bom]
@@ -230,7 +261,21 @@ ve tag bağlantıları. `generators/hmi/` bunu WinCC Unified içe aktarma format
 `İşçilik` (mühendislik/pano/devreye alma saatleri), `Özet` (formüllü toplamlar, kur, marj).
 Değerler formül olarak yazılır, sabit sayı olarak değil.
 
-## 7. WebSocket olayları
+## 7. REST ve WebSocket
+
+### 7.1 REST uç noktaları
+| yöntem | yol | not |
+|---|---|---|
+| GET | `/health` | DB + Redis durumu |
+| POST/GET | `/api/projects` | proje oluştur / listele |
+| GET | `/api/projects/{id}` | |
+| GET | `/api/projects/{id}/tasks` | `seq` sırasıyla |
+| POST | `/api/projects/{id}/tasks` | `TaskSpec` listesi; geçersiz graf/yetenek → 422 |
+| GET | `/api/projects/{id}/events?after_id=&limit=` | |
+| GET | `/api/tasks/{id}` | |
+| GET | `/api/agents` | yüklü kartlar (ofis arayüzü için) |
+
+### 7.2 WebSocket olayları
 
 Kanal: `/ws/projects/{project_id}`. Mesaj şekli: `{ "type": ..., "ts": ..., "data": {...} }`
 

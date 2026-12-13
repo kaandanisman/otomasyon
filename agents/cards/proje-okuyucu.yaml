@@ -1,0 +1,13 @@
+id: proje-okuyucu
+name: "Elif — Proje Okuyucu"
+room: muhendislik
+avatar: engineer_1
+runtime: fake
+capabilities: [project.read, io.extract, bom.extract]
+reads: []
+writes: [meta, process, io_list, devices, bom, open_questions]
+tools: [eplan_reader.parts_list, eplan_reader.plc_assignment]
+workers: 1
+fake:
+  duration_seconds: 3
+  result_summary: "EPLAN export'ları okundu"

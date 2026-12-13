@@ -33,6 +33,7 @@ backend/app/
   schemas/      # Pydantic şemaları (API + Proje Dosyası bölümleri)
 backend/alembic/  # migration'lar (versions/ altında, 0001_baseline ...)
 backend/tests/    # backend testleri (pytest); ayrı ofis_test veritabanını kullanır
+backend/tests/fixtures/cards/  # testlerin sahte ajan kartları (ajan-a/b/c)
 agents/
   cards/        # her ajan için bir YAML kartı (yeni ajan = yeni kart)
   prompts/      # ajan sistem prompt'ları (.md)
@@ -60,6 +61,8 @@ docker compose up -d                                   # postgres (ofis + ofis_t
 cd backend && uv run alembic upgrade head              # migration'ları uygula
 cd backend && uv run uvicorn app.main:app --reload     # http://localhost:8000  (/health, /docs)
 cd frontend && npm run dev                             # http://localhost:5173  (/health, /api, /ws backend'e proxy)
+cd backend && uv run python -m app.agents.supervisor   # her kart için `workers` adet worker süreci
+cd backend && uv run python -m app.agents.worker --card proje-okuyucu   # tek worker (hata ayıklama)
 ```
 Kontroller:
 ```
@@ -67,6 +70,7 @@ cd backend && uv run pytest                  # testler (ofis_test DB'sini kullan
 cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 cd frontend && npm run lint && npm run build
 cd backend && uv run alembic revision --autogenerate -m "aciklama"   # yeni migration
+cd backend && uv run alembic check           # model ile migration'lar uyumlu mu (testte de kontrol edilir)
 ```
 
 ## Değişmez kurallar

@@ -1,0 +1,17 @@
+id: fiyatlandirma
+name: "Ayşe — Fiyatlandırma"
+room: muhasebe
+avatar: accountant_1
+runtime: fake
+capabilities: [pricing.quote]
+reads: [meta, bom]
+writes: [bom, quote]
+tools: [pricing_db.lookup, web.search, web.fetch, excel_writer.create_quote]
+approval_required_for: [quote.send]
+limits:
+  max_tokens_per_task: 200000
+  max_tool_calls: 60
+workers: 1
+fake:
+  duration_seconds: 3
+  result_summary: "BOM fiyatlandırıldı, taslak teklif hazır"

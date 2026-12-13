@@ -1,0 +1,14 @@
+# Proje Müdürü: prompt'u görevlere böler, sonuçları izler.
+# Sprint 1-2: sahte (fake) çalışma ortamı. Sprint 3'te runtime: claude olacak.
+id: proje-muduru
+name: "Kerem — Proje Müdürü"
+room: yonetim
+avatar: manager_1
+runtime: fake
+capabilities: [plan.decompose, plan.review]
+reads: ["*"]
+writes: [open_questions]
+workers: 1
+fake:
+  duration_seconds: 2
+  result_summary: "Plan gözden geçirildi"

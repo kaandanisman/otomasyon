@@ -1,0 +1,13 @@
+id: arastirmaci
+name: "Can — Araştırmacı"
+room: muhendislik
+avatar: engineer_2
+runtime: fake
+capabilities: [research.component, research.standard]
+reads: [meta, devices, bom]
+writes: [devices, notes]
+tools: [web.search, web.fetch]
+workers: 1
+fake:
+  duration_seconds: 3
+  result_summary: "Datasheet'ler ve alternatifler araştırıldı"

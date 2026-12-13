@@ -1,0 +1,12 @@
+id: plc-yazilim
+name: "Murat — PLC Yazılım"
+room: muhendislik
+avatar: engineer_3
+runtime: fake
+capabilities: [plc.design, plc.generate]
+reads: [meta, process, io_list, devices]
+writes: [plc_ir]
+workers: 1
+fake:
+  duration_seconds: 4
+  result_summary: "PLC IR üretildi"

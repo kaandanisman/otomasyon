@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "redis>=5.2",
+    "pyyaml>=6.0.4",
 ]
 
 [dependency-groups]
@@ -21,6 +22,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "httpx2>=2.18.1",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.uv]
@@ -39,6 +41,8 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# User-facing text is Turkish (ı, ş, ğ, “ ” ...): ambiguous-unicode rules are noise here.
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 python_version = "3.12"

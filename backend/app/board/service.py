@@ -1,0 +1,583 @@
+"""Task board: creation, dependency resolution, atomic claim, leases, retries.
+
+Every method runs in its own short transaction and records an event for every state
+change in that same transaction (docs/TASARIM.md §4). Workers never talk to each other;
+they only talk to the board.
+"""
+
+import uuid
+from collections.abc import Collection, Mapping
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.board.errors import InvalidTaskGraphError, NotFoundError, UnknownCapabilityError
+from app.events.recorder import EventType, record_event
+from app.models import (
+    ACTIVE_STATUSES,
+    Approval,
+    ApprovalDecision,
+    Event,
+    Project,
+    ProjectSection,
+    Task,
+    TaskStatus,
+)
+from app.project.service import write_section
+from app.schemas.task import TaskSpec
+
+BUDGET_EXCEEDED_ERROR = "Token bütçesi aşıldı ({used} / {budget})"
+LEASE_EXPIRED_RETRY_ERROR = (
+    "Lease süresi doldu (worker yanıt vermedi); görev yeniden kuyruğa alındı"
+)
+LEASE_EXPIRED_FINAL_ERROR = "Lease süresi doldu ve deneme hakkı bitti ({attempts}/{max_attempts})"
+
+
+def task_payload(task: Task) -> dict[str, Any]:
+    """Compact task summary used in `task.*` event payloads."""
+    return {
+        "id": str(task.id),
+        "title": task.title,
+        "capability": task.capability,
+        "status": task.status.value,
+        "assigned_agent": task.assigned_agent,
+        "attempts": task.attempts,
+        "depends_on": [str(d) for d in task.depends_on],
+        "result_summary": task.result_summary,
+        "error": task.error,
+    }
+
+
+class Board:
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._sessions = session_factory
+
+    # ------------------------------------------------------------------ projects
+
+    def create_project(self, name: str, customer: str = "") -> Project:
+        with self._sessions.begin() as s:
+            project = Project(name=name, customer=customer)
+            s.add(project)
+            s.flush()
+            record_event(
+                s,
+                project_id=project.id,
+                type=EventType.PROJECT_CREATED,
+                payload={"name": name, "customer": customer},
+            )
+            s.flush()
+            s.refresh(project)
+            return project
+
+    def get_project(self, project_id: uuid.UUID) -> Project:
+        with self._sessions() as s:
+            project = s.get(Project, project_id)
+            if project is None:
+                raise NotFoundError(f"Proje bulunamadı: {project_id}")
+            return project
+
+    def list_projects(self) -> list[Project]:
+        with self._sessions() as s:
+            return list(s.scalars(select(Project).order_by(Project.created_at.desc())))
+
+    # --------------------------------------------------------------------- tasks
+
+    def create_tasks(
+        self,
+        project_id: uuid.UUID,
+        specs: list[TaskSpec],
+        *,
+        known_capabilities: Collection[str] | None = None,
+    ) -> list[Task]:
+        """Put a batch of tasks on the board, validating the dependency graph.
+
+        Tasks with no unfinished dependencies start `ready`, the rest `pending`.
+        """
+        if not specs:
+            return []
+        if known_capabilities is not None:
+            unknown = sorted({sp.capability for sp in specs} - set(known_capabilities))
+            if unknown:
+                raise UnknownCapabilityError(
+                    f"Hiçbir ajanın sahip olmadığı yetenek(ler): {', '.join(unknown)}"
+                )
+
+        with self._sessions.begin() as s:
+            if s.get(Project, project_id) is None:
+                raise NotFoundError(f"Proje bulunamadı: {project_id}")
+
+            ids_by_key: dict[str, uuid.UUID] = {}
+            for spec in specs:
+                if spec.key is not None:
+                    if spec.key in ids_by_key:
+                        raise InvalidTaskGraphError(f"Yinelenen görev anahtarı: {spec.key}")
+                    ids_by_key[spec.key] = uuid.uuid4()
+            new_ids = [ids_by_key[sp.key] if sp.key is not None else uuid.uuid4() for sp in specs]
+            new_id_set = set(new_ids)
+
+            resolved_deps: list[list[uuid.UUID]] = []
+            external: set[uuid.UUID] = set()
+            for spec, task_id in zip(specs, new_ids, strict=True):
+                deps: list[uuid.UUID] = []
+                for ref in spec.depends_on:
+                    dep_id = ids_by_key.get(ref) or _parse_uuid(ref)
+                    if dep_id is None:
+                        raise InvalidTaskGraphError(
+                            f"'{spec.title}': bilinmeyen bağımlılık {ref!r}"
+                        )
+                    if dep_id == task_id:
+                        raise InvalidTaskGraphError(f"'{spec.title}' kendisine bağımlı olamaz")
+                    if dep_id not in new_id_set:
+                        external.add(dep_id)
+                    if dep_id not in deps:
+                        deps.append(dep_id)
+                resolved_deps.append(deps)
+
+            external_status = self._external_dependency_status(s, project_id, external)
+            parents = {sp.parent_id for sp in specs if sp.parent_id is not None}
+            self._check_parents(s, project_id, parents)
+            _check_acyclic(new_ids, resolved_deps)
+
+            tasks: list[Task] = []
+            for spec, task_id, deps in zip(specs, new_ids, resolved_deps, strict=True):
+                waiting = [d for d in deps if d in new_id_set or external_status[d] != "done"]
+                task = Task(
+                    id=task_id,
+                    project_id=project_id,
+                    parent_id=spec.parent_id,
+                    title=spec.title,
+                    capability=spec.capability,
+                    input=spec.input,
+                    output_sections=[sec.value for sec in spec.output_sections],
+                    depends_on=deps,
+                    status=TaskStatus.pending if waiting else TaskStatus.ready,
+                    priority=spec.priority,
+                    max_attempts=spec.max_attempts,
+                    budget_tokens=spec.budget_tokens,
+                    requires_approval=spec.requires_approval,
+                )
+                s.add(task)
+                tasks.append(task)
+            s.flush()
+            for task in tasks:
+                record_event(
+                    s,
+                    project_id=project_id,
+                    task_id=task.id,
+                    type=EventType.TASK_CREATED,
+                    payload=task_payload(task),
+                )
+            s.flush()
+            for task in tasks:
+                s.refresh(task)
+            return tasks
+
+    def get_task(self, task_id: uuid.UUID) -> Task:
+        with self._sessions() as s:
+            task = s.get(Task, task_id)
+            if task is None:
+                raise NotFoundError(f"Görev bulunamadı: {task_id}")
+            return task
+
+    def list_tasks(self, project_id: uuid.UUID) -> list[Task]:
+        with self._sessions() as s:
+            return list(
+                s.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.seq))
+            )
+
+    def list_events(
+        self, project_id: uuid.UUID, *, after_id: int = 0, limit: int = 500
+    ) -> list[Event]:
+        with self._sessions() as s:
+            return list(
+                s.scalars(
+                    select(Event)
+                    .where(Event.project_id == project_id, Event.id > after_id)
+                    .order_by(Event.id)
+                    .limit(limit)
+                )
+            )
+
+    # ------------------------------------------------------------ worker protocol
+
+    def claim(
+        self,
+        *,
+        agent_id: str,
+        capabilities: Collection[str],
+        worker_id: str,
+        lease_seconds: float,
+    ) -> Task | None:
+        """Atomically take the next ready task matching `capabilities`, or None."""
+        with self._sessions.begin() as s:
+            task = s.scalars(
+                select(Task)
+                .where(Task.status == TaskStatus.ready, Task.capability.in_(list(capabilities)))
+                .order_by(Task.priority.desc(), Task.seq)
+                .with_for_update(skip_locked=True)
+                .limit(1)
+            ).first()
+            if task is None:
+                return None
+            task.assigned_agent = agent_id
+            task.worker_id = worker_id
+            task.attempts += 1
+            task.lease_expires_at = func.now() + timedelta(seconds=lease_seconds)
+            self._transition(s, task, TaskStatus.claimed, agent_id=agent_id)
+            s.flush()
+            s.refresh(task)
+            return task
+
+    def start(self, task_id: uuid.UUID, worker_id: str) -> bool:
+        """claimed -> running. False if this worker no longer owns the task."""
+        with self._sessions.begin() as s:
+            task = self._owned(s, task_id, worker_id, (TaskStatus.claimed,))
+            if task is None:
+                return False
+            task.started_at = func.clock_timestamp()
+            self._transition(s, task, TaskStatus.running, agent_id=task.assigned_agent)
+            return True
+
+    def heartbeat(self, task_id: uuid.UUID, worker_id: str, lease_seconds: float) -> bool:
+        """Extend the lease. False means the lease was lost: the worker must stop."""
+        with self._sessions.begin() as s:
+            task = self._owned(s, task_id, worker_id, ACTIVE_STATUSES)
+            if task is None:
+                return False
+            task.lease_expires_at = func.now() + timedelta(seconds=lease_seconds)
+            return True
+
+    def complete(
+        self,
+        task_id: uuid.UUID,
+        worker_id: str,
+        *,
+        result_summary: str,
+        outputs: Mapping[ProjectSection, Any] | None = None,
+        used_tokens: int = 0,
+    ) -> TaskStatus | None:
+        """Finish a task: write its outputs and release dependents.
+
+        Returns the new status, or None if the worker no longer owns the task (its
+        result is discarded). Exceeding the token budget fails the task.
+        """
+        outputs = outputs or {}
+        with self._sessions.begin() as s:
+            task = self._owned(s, task_id, worker_id, ACTIVE_STATUSES)
+            if task is None:
+                return None
+            agent_id = task.assigned_agent
+            task.used_tokens += used_tokens
+            task.lease_expires_at = None
+
+            if task.used_tokens > task.budget_tokens:
+                self._finish(
+                    s,
+                    task,
+                    TaskStatus.failed,
+                    error=BUDGET_EXCEEDED_ERROR.format(
+                        used=task.used_tokens, budget=task.budget_tokens
+                    ),
+                )
+                return task.status
+
+            undeclared = sorted(
+                sec.value for sec in outputs if sec.value not in task.output_sections
+            )
+            if undeclared:
+                self._finish(
+                    s,
+                    task,
+                    TaskStatus.failed,
+                    error=f"Görevin yazma izni olmayan bölüm(ler): {', '.join(undeclared)}",
+                )
+                return task.status
+
+            for section, data in outputs.items():
+                write_section(
+                    s,
+                    project_id=task.project_id,
+                    section=section,
+                    data=data,
+                    task_id=task.id,
+                    agent_id=agent_id,
+                )
+            task.result_summary = result_summary
+            task.error = None
+
+            if task.requires_approval:
+                approval = Approval(
+                    task_id=task.id,
+                    question=f"“{task.title}” sonucunu onaylıyor musunuz?",
+                    options=[d.value for d in ApprovalDecision],
+                )
+                s.add(approval)
+                s.flush()
+                self._transition(s, task, TaskStatus.waiting_approval, agent_id=agent_id)
+                record_event(
+                    s,
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    agent_id=agent_id,
+                    type=EventType.APPROVAL_REQUESTED,
+                    payload={"approval_id": str(approval.id), "question": approval.question},
+                )
+            else:
+                self._finish(s, task, TaskStatus.done)
+            return task.status
+
+    def fail(
+        self,
+        task_id: uuid.UUID,
+        worker_id: str,
+        *,
+        error: str,
+        used_tokens: int = 0,
+        retryable: bool = True,
+    ) -> TaskStatus | None:
+        """Report a failed run. Retries (back to `ready`) while attempts remain."""
+        with self._sessions.begin() as s:
+            task = self._owned(s, task_id, worker_id, ACTIVE_STATUSES)
+            if task is None:
+                return None
+            task.used_tokens += used_tokens
+            task.lease_expires_at = None
+            if task.used_tokens > task.budget_tokens:
+                error = BUDGET_EXCEEDED_ERROR.format(
+                    used=task.used_tokens, budget=task.budget_tokens
+                )
+                retryable = False
+            if retryable and task.attempts < task.max_attempts:
+                task.worker_id = None
+                task.error = error
+                self._transition(s, task, TaskStatus.ready, agent_id=task.assigned_agent)
+            else:
+                self._finish(s, task, TaskStatus.failed, error=error)
+            return task.status
+
+    def reclaim_expired(self) -> list[uuid.UUID]:
+        """Return tasks whose lease ran out to `ready` (or `failed` when out of attempts)."""
+        with self._sessions.begin() as s:
+            expired = list(
+                s.scalars(
+                    select(Task)
+                    .where(Task.status.in_(ACTIVE_STATUSES), Task.lease_expires_at < func.now())
+                    .with_for_update(skip_locked=True)
+                )
+            )
+            for task in expired:
+                task.lease_expires_at = None
+                if task.attempts >= task.max_attempts:
+                    self._finish(
+                        s,
+                        task,
+                        TaskStatus.failed,
+                        error=LEASE_EXPIRED_FINAL_ERROR.format(
+                            attempts=task.attempts, max_attempts=task.max_attempts
+                        ),
+                    )
+                else:
+                    task.worker_id = None
+                    task.error = LEASE_EXPIRED_RETRY_ERROR
+                    self._transition(s, task, TaskStatus.ready, reason="lease_expired")
+            return [t.id for t in expired]
+
+    # ----------------------------------------------------------------- approvals
+
+    def resolve_approval(
+        self,
+        approval_id: uuid.UUID,
+        decision: ApprovalDecision,
+        *,
+        decided_by: str,
+        comment: str | None = None,
+    ) -> Approval:
+        with self._sessions.begin() as s:
+            approval = s.get(Approval, approval_id, with_for_update=True)
+            if approval is None:
+                raise NotFoundError(f"Onay bulunamadı: {approval_id}")
+            if approval.decision is not None:
+                raise InvalidTaskGraphError("Bu onay zaten karara bağlanmış")
+            task = s.get(Task, approval.task_id, with_for_update=True)
+            assert task is not None  # FK guarantees it
+            approval.decision = decision
+            approval.decided_by = decided_by
+            approval.comment = comment
+            approval.decided_at = func.now()
+            record_event(
+                s,
+                project_id=task.project_id,
+                task_id=task.id,
+                type=EventType.APPROVAL_RESOLVED,
+                payload={
+                    "approval_id": str(approval.id),
+                    "decision": decision.value,
+                    "decided_by": decided_by,
+                    "comment": comment,
+                },
+            )
+            if decision is ApprovalDecision.approved:
+                self._finish(s, task, TaskStatus.done)
+            else:
+                self._finish(s, task, TaskStatus.failed, error=f"Onay reddedildi: {comment or '-'}")
+            s.flush()
+            s.refresh(approval)
+            return approval
+
+    # ---------------------------------------------------------------- agent status
+
+    def record_agent_status(
+        self,
+        *,
+        project_id: uuid.UUID,
+        agent_id: str,
+        status: str,
+        task_id: uuid.UUID | None = None,
+        activity: str | None = None,
+    ) -> None:
+        with self._sessions.begin() as s:
+            record_event(
+                s,
+                project_id=project_id,
+                task_id=task_id,
+                agent_id=agent_id,
+                type=EventType.AGENT_STATUS,
+                payload={
+                    "agent_id": agent_id,
+                    "status": status,
+                    "task_id": str(task_id) if task_id else None,
+                    "activity": activity,
+                },
+            )
+
+    # ------------------------------------------------------------------ internals
+
+    @staticmethod
+    def _owned(
+        s: Session,
+        task_id: uuid.UUID,
+        worker_id: str,
+        statuses: Collection[TaskStatus],
+    ) -> Task | None:
+        task = s.get(Task, task_id, with_for_update=True)
+        if task is None or task.worker_id != worker_id or task.status not in statuses:
+            return None
+        return task
+
+    @staticmethod
+    def _transition(
+        s: Session,
+        task: Task,
+        new_status: TaskStatus,
+        *,
+        agent_id: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        old_status = task.status
+        task.status = new_status
+        payload = task_payload(task)
+        payload["from_status"] = old_status.value
+        if reason:
+            payload["reason"] = reason
+        record_event(
+            s,
+            project_id=task.project_id,
+            task_id=task.id,
+            agent_id=agent_id,
+            type=EventType.TASK_UPDATED,
+            payload=payload,
+        )
+
+    def _finish(
+        self, s: Session, task: Task, status: TaskStatus, *, error: str | None = None
+    ) -> None:
+        task.finished_at = func.clock_timestamp()
+        task.lease_expires_at = None
+        if error is not None:
+            task.error = error
+        self._transition(s, task, status, agent_id=task.assigned_agent)
+        if status is TaskStatus.done:
+            self._release_dependents(s, task)
+
+    def _release_dependents(self, s: Session, finished: Task) -> None:
+        s.flush()
+        dependents = s.scalars(
+            select(Task)
+            .where(Task.status == TaskStatus.pending, Task.depends_on.contains([finished.id]))
+            .order_by(Task.seq)
+            .with_for_update()
+        )
+        for dependent in dependents:
+            unfinished = s.scalar(
+                select(func.count())
+                .select_from(Task)
+                .where(Task.id.in_(dependent.depends_on), Task.status != TaskStatus.done)
+            )
+            if unfinished == 0:
+                self._transition(s, dependent, TaskStatus.ready)
+
+    @staticmethod
+    def _external_dependency_status(
+        s: Session, project_id: uuid.UUID, ids: set[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = s.execute(
+            select(Task.id, Task.status).where(Task.id.in_(ids), Task.project_id == project_id)
+        ).all()
+        found = {row.id: row.status.value for row in rows}
+        missing = ids - found.keys()
+        if missing:
+            raise InvalidTaskGraphError(
+                "Bu projede olmayan bağımlılık(lar): " + ", ".join(sorted(map(str, missing)))
+            )
+        failed = [str(i) for i, st in found.items() if st == TaskStatus.failed.value]
+        if failed:
+            raise InvalidTaskGraphError(
+                "Başarısız görev(ler)e bağımlılık eklenemez: " + ", ".join(sorted(failed))
+            )
+        return found
+
+    @staticmethod
+    def _check_parents(s: Session, project_id: uuid.UUID, parent_ids: set[uuid.UUID]) -> None:
+        if not parent_ids:
+            return
+        found = set(
+            s.scalars(select(Task.id).where(Task.id.in_(parent_ids), Task.project_id == project_id))
+        )
+        missing = parent_ids - found
+        if missing:
+            raise InvalidTaskGraphError(
+                "Bu projede olmayan üst görev(ler): " + ", ".join(sorted(map(str, missing)))
+            )
+
+
+def _parse_uuid(value: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
+
+
+def _check_acyclic(ids: list[uuid.UUID], deps: list[list[uuid.UUID]]) -> None:
+    """Kahn's algorithm over the new tasks (existing tasks cannot depend on new ones)."""
+    batch = set(ids)
+    indegree = {i: sum(1 for d in ds if d in batch) for i, ds in zip(ids, deps, strict=True)}
+    dependents: dict[uuid.UUID, list[uuid.UUID]] = {i: [] for i in ids}
+    for i, ds in zip(ids, deps, strict=True):
+        for d in ds:
+            if d in batch:
+                dependents[d].append(i)
+    queue = [i for i, n in indegree.items() if n == 0]
+    seen = 0
+    while queue:
+        node = queue.pop()
+        seen += 1
+        for nxt in dependents[node]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                queue.append(nxt)
+    if seen != len(ids):
+        raise InvalidTaskGraphError("Görev bağımlılıklarında döngü var")

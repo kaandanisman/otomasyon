@@ -1,0 +1,9 @@
+id: ajan-c
+name: "Test C — PLC/HMI"
+room: muhendislik
+runtime: fake
+capabilities: [io.extract, plc.design, plc.generate, hmi.design]
+writes: [io_list, plc_ir, hmi_ir]
+fake:
+  duration_seconds: 0.3
+  result_summary: "C bitti"
