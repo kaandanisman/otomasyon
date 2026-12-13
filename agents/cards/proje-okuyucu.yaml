@@ -11,3 +11,6 @@ workers: 1
 fake:
   duration_seconds: 3
   result_summary: "EPLAN export'ları okundu"
+  speech:
+    - "parts_list.xml okunuyor"
+    - "PLC atama listesini çıkarıyorum"

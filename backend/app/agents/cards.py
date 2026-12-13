@@ -42,6 +42,8 @@ class FakeBehavior(BaseModel):
     used_tokens: int = Field(default=0, ge=0)
     # Extra data merged into every output section the task asks for.
     outputs: dict[ProjectSection, dict[str, Any]] = Field(default_factory=dict)
+    # Speech bubbles spread evenly over the run; "{title}" is replaced by the task title.
+    speech: list[str] = Field(default_factory=list)
     # Test hook: fail this many times before succeeding.
     fail_times: int = Field(default=0, ge=0)
 

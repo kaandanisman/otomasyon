@@ -35,8 +35,10 @@ PostgreSQL   Redis pub/sub     Dosya deposu            Ajan çalıştırıcılar
 - **Board servisi:** görev oluşturma, bağımlılık çözme (`pending -> ready`), atomik üstlenme, lease, yeniden deneme.
 - **Ajan worker'ları:** ayrı süreçler. Board'u Redis'ten gelen "yeni hazır görev" sinyaliyle ya da kısa aralıklı
   yoklamayla dinler; kartındaki yeteneklere uyan görevi üstlenir, çalıştırır, sonucu yazar.
-- **Olay yayıncısı:** her durum değişikliği `events` tablosuna yazılır ve Redis üzerinden WebSocket'e yayılır.
-  Ofis arayüzü yalnızca bu olaylardan beslenir.
+- **Olay yayıncısı:** her durum değişikliği, değişikliği yapan transaction içinde `events` tablosuna yazılır;
+  transaction **commit olduktan sonra** (SQLAlchemy `after_commit`) Redis'te `ofis:project:{id}:events` kanalına
+  yayınlanır. Geri alınan işlemin olayı hiç yayınlanmaz. Yayın "en iyi çaba"dır: doğruluğun kaynağı Postgres'tir,
+  istemciler (yeniden) bağlanınca eksikleri oradan alır. Ofis arayüzü yalnızca bu olaylardan beslenir.
 
 ## 3. Veri modeli
 
@@ -271,25 +273,37 @@ Değerler formül olarak yazılır, sabit sayı olarak değil.
 | GET | `/api/projects/{id}` | |
 | GET | `/api/projects/{id}/tasks` | `seq` sırasıyla |
 | POST | `/api/projects/{id}/tasks` | `TaskSpec` listesi; geçersiz graf/yetenek → 422 |
-| GET | `/api/projects/{id}/events?after_id=&limit=` | |
+| POST | `/api/projects/{id}/prompt` | prompt çubuğu. Sprint 2: sabit demo görev ağacı (`board/demo_plan.py`); Sprint 3: Proje Müdürü |
+| GET | `/api/projects/{id}/events?after_id=&limit=&agent_id=&latest=` | `latest=true`: son `limit` olay |
 | GET | `/api/tasks/{id}` | |
 | GET | `/api/agents` | yüklü kartlar (ofis arayüzü için) |
 
 ### 7.2 WebSocket olayları
 
-Kanal: `/ws/projects/{project_id}`. Mesaj şekli: `{ "type": ..., "ts": ..., "data": {...} }`
+Kanal: `/ws/projects/{project_id}?after_id=N`. Mesaj şekli:
+`{ "id", "type", "ts", "project_id", "task_id", "agent_id", "data": {...} }` (`id` = `events.id`).
+
+Bağlantı protokolü: sunucu önce Redis kanalına abone olur, sonra `id > after_id` olan tüm olayları Postgres'ten
+gönderir (geçmiş), ardından `{"type": "replay.done"}` gönderir ve canlı akışa geçer. İki yoldan gelen aynı olay
+bir kez gönderilir. Bilinmeyen proje → kapanış kodu `4404`.
+Olaylar commit sırasına göre yayınlandığı için `id` sırası ile varış sırası nadiren farklı olabilir: istemci gördüğü
+id'leri tutar, yeniden bağlanırken `after_id = max_görülen - 200` ister ve tekrarları atar; bir görevi/ajanı
+kendi son uyguladığı olaydan daha eski bir olayla geri götürmez.
 
 | type | data |
 |---|---|
 | `agent.status` | `agent_id, status: idle/thinking/working/waiting/error, task_id?, activity` (ör. "parts_list.xml okunuyor") |
 | `agent.speech` | `agent_id, text` — ofiste konuşma balonu olarak görünür (kısa) |
-| `task.created` / `task.updated` | görev nesnesi (özet) |
+| `task.created` / `task.updated` | görev özeti: panoyu yalnızca olaylardan kurmaya yeter (`task.updated` ayrıca `from_status`, varsa `reason`) |
 | `approval.requested` / `approval.resolved` | onay nesnesi |
 | `project_file.updated` | `section, revision, task_id` |
-| `artifact.created` | `artifact_id, kind, name` |
+| `artifact.created` | `artifact_id, kind, name` (Sprint 4) |
+| `project.created` | `name, customer` |
 
 Ajan çalıştırıcısı araç çağrılarını izleyip otomatik `agent.status.activity` üretir;
-`agent.speech` için ajanın kısa bir "şu an ne yapıyorum" cümlesi yazmasını sağlayan hafif bir araç sunulur.
+`agent.speech` için ajanın kısa bir "şu an ne yapıyorum" cümlesi yazmasını sağlayan hafif bir araç sunulur
+(executor'a `TaskContext.say` olarak verilir; sahte ajanlar kartlarındaki `fake.speech` cümlelerini söyler).
+Worker görev başlarken `working` (activity = görev başlığı), bitince `idle`, hata ile bitince `error` yayınlar.
 
 ## 8. Arayüz
 
@@ -301,6 +315,10 @@ Ajan çalıştırıcısı araç çağrılarını izleyip otomatik `agent.status.
 - **Onay kutusu:** bekleyen onaylar, sayaç rozeti; onayla/reddet/yorum.
 - **Proje Dosyası görüntüleyici:** bölümler, revizyon geçmişi, kim yazdı.
 - Arayüz dili Türkçe.
+- **Durum modeli:** arayüzün proje durumu (görevler, ajan durumları, konuşmalar, olay günlüğü) tamamen WebSocket
+  olaylarından kurulur (Zustand). Sayfa yenilenince geçmiş yeniden oynatılır, durum aynen geri gelir. Seçili proje
+  adres çubuğunda (`?proje=<id>`) tutulur. Proje çok büyürse ileride anlık görüntü (snapshot) eklenebilir.
+- Konuşma balonu yalnızca yeni olaylarda (son 7 sn) görünür; geçmiş yeniden oynatılırken eski balonlar açılmaz.
 
 ## 9. Güvenlik, maliyet, gözlemlenebilirlik
 

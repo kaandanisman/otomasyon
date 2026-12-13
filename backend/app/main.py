@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.agents.cards import load_registry
-from app.api import agents, health, projects, tasks
+from app.api import agents, health, projects, tasks, ws
 from app.board.errors import BoardError, NotFoundError
 from app.board.service import Board
 from app.config import get_settings
@@ -48,6 +48,7 @@ def create_app(cards_dir: Path | None = None) -> FastAPI:
     app.include_router(projects.router)
     app.include_router(tasks.router)
     app.include_router(agents.router)
+    app.include_router(ws.router)
     return app
 
 

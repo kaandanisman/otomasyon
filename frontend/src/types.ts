@@ -1,0 +1,62 @@
+export type TaskStatus =
+  | "pending"
+  | "ready"
+  | "claimed"
+  | "running"
+  | "waiting_approval"
+  | "done"
+  | "failed";
+
+export type AgentStatus = "idle" | "thinking" | "working" | "waiting" | "error";
+
+export interface Agent {
+  id: string;
+  name: string;
+  room: string;
+  avatar: string;
+  runtime: string;
+  capabilities: string[];
+  reads: string[];
+  writes: string[];
+  workers: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  customer: string;
+  status: "active" | "archived";
+  created_at: string;
+}
+
+/** Task summary as carried by `task.created` / `task.updated` events. */
+export interface TaskSummary {
+  id: string;
+  parent_id: string | null;
+  title: string;
+  capability: string;
+  status: TaskStatus;
+  priority: number;
+  assigned_agent: string | null;
+  worker_id: string | null;
+  attempts: number;
+  max_attempts: number;
+  depends_on: string[];
+  output_sections: string[];
+  used_tokens: number;
+  budget_tokens: number;
+  requires_approval: boolean;
+  result_summary: string | null;
+  error: string | null;
+}
+
+/** WebSocket message (docs/TASARIM.md §7.2). */
+export interface OfficeEvent {
+  id: number;
+  type: string;
+  ts: string;
+  project_id: string;
+  task_id: string | null;
+  agent_id: string | null;
+  data: Record<string, unknown>;
+}

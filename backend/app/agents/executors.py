@@ -25,6 +25,8 @@ class TaskContext:
     attempt: int
     # Set when the worker loses its lease or is shutting down; executors must stop.
     cancelled: threading.Event
+    # Short "what I'm doing now" sentence -> `agent.speech` event (speech bubble in the office).
+    say: Callable[[str], None] = lambda text: None
 
 
 @dataclass
@@ -60,7 +62,13 @@ class FakeExecutor:
         self._behavior = card.fake
 
     def run(self, task: TaskContext) -> ExecutionResult:
-        if task.cancelled.wait(self._behavior.duration_seconds):
+        lines = self._behavior.speech
+        step = self._behavior.duration_seconds / (len(lines) + 1)
+        for line in lines:
+            if task.cancelled.wait(step):
+                raise TaskCancelledError()
+            task.say(line.format(title=task.title))
+        if task.cancelled.wait(step if lines else self._behavior.duration_seconds):
             raise TaskCancelledError()
         if task.attempt <= self._behavior.fail_times:
             raise ExecutorError(f"Sahte hata (deneme {task.attempt})")

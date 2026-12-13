@@ -5,9 +5,11 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.agents.cards import AgentRegistry
 from app.api.deps import get_board, get_registry
+from app.board.demo_plan import demo_plan
 from app.board.service import Board
 from app.schemas.event import EventRead
 from app.schemas.project import ProjectCreate, ProjectRead
+from app.schemas.prompt import PromptCreate
 from app.schemas.task import TaskRead, TaskSpec
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -48,15 +50,31 @@ def create_tasks(
     return [TaskRead.model_validate(t) for t in tasks]
 
 
+@router.post(
+    "/{project_id}/prompt", response_model=list[TaskRead], status_code=status.HTTP_201_CREATED
+)
+def submit_prompt(
+    project_id: uuid.UUID, body: PromptCreate, board: BoardDep, registry: RegistryDep
+) -> list[TaskRead]:
+    """The prompt bar. Sprint 2: always the same demo task tree (Sprint 3: Project Manager)."""
+    tasks = board.create_tasks(
+        project_id, demo_plan(body.text), known_capabilities=registry.capabilities()
+    )
+    return [TaskRead.model_validate(t) for t in tasks]
+
+
 @router.get("/{project_id}/events", response_model=list[EventRead])
 def list_events(
     project_id: uuid.UUID,
     board: BoardDep,
     after_id: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=1000)] = 500,
+    agent_id: str | None = None,
+    latest: bool = False,
 ) -> list[EventRead]:
+    """Event log. `latest=true` gives the last `limit` events (still in id order)."""
     board.get_project(project_id)
-    return [
-        EventRead.model_validate(e)
-        for e in board.list_events(project_id, after_id=after_id, limit=limit)
-    ]
+    events = board.list_events(
+        project_id, after_id=after_id, limit=limit, agent_id=agent_id, latest=latest
+    )
+    return [EventRead.model_validate(e) for e in events]

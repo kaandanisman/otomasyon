@@ -133,6 +133,9 @@ class Worker:
             output_sections=[ProjectSection(s) for s in task.output_sections],
             attempt=task.attempts,
             cancelled=cancelled,
+            say=lambda text: self.board.record_agent_speech(
+                project_id=task.project_id, agent_id=self.card.id, text=text, task_id=task.id
+            ),
         )
         final_status = AgentStatus.IDLE
         try:

@@ -10,3 +10,6 @@ workers: 1
 fake:
   duration_seconds: 3
   result_summary: "HMI ekran yapısı hazır"
+  speech:
+    - "Ekran listesini çıkarıyorum"
+    - "Tag bağlantılarını yapıyorum"

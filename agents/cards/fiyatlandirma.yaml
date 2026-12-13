@@ -15,3 +15,6 @@ workers: 1
 fake:
   duration_seconds: 3
   result_summary: "BOM fiyatlandırıldı, taslak teklif hazır"
+  speech:
+    - "Fiyat listesinde sipariş numaralarını arıyorum"
+    - "Teklif Excel'ini hazırlıyorum"

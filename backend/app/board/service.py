@@ -36,15 +36,23 @@ LEASE_EXPIRED_FINAL_ERROR = "Lease süresi doldu ve deneme hakkı bitti ({attemp
 
 
 def task_payload(task: Task) -> dict[str, Any]:
-    """Compact task summary used in `task.*` event payloads."""
+    """Task summary carried by `task.*` events: enough to rebuild the board from events."""
     return {
         "id": str(task.id),
+        "parent_id": str(task.parent_id) if task.parent_id else None,
         "title": task.title,
         "capability": task.capability,
         "status": task.status.value,
+        "priority": task.priority,
         "assigned_agent": task.assigned_agent,
+        "worker_id": task.worker_id,
         "attempts": task.attempts,
+        "max_attempts": task.max_attempts,
         "depends_on": [str(d) for d in task.depends_on],
+        "output_sections": list(task.output_sections),
+        "used_tokens": task.used_tokens,
+        "budget_tokens": task.budget_tokens,
+        "requires_approval": task.requires_approval,
         "result_summary": task.result_summary,
         "error": task.error,
     }
@@ -188,17 +196,22 @@ class Board:
             )
 
     def list_events(
-        self, project_id: uuid.UUID, *, after_id: int = 0, limit: int = 500
+        self,
+        project_id: uuid.UUID,
+        *,
+        after_id: int = 0,
+        limit: int = 500,
+        agent_id: str | None = None,
+        latest: bool = False,
     ) -> list[Event]:
+        """Events in id order; `latest=True` gives the last `limit` events, not the first."""
+        query = select(Event).where(Event.project_id == project_id, Event.id > after_id)
+        if agent_id is not None:
+            query = query.where(Event.agent_id == agent_id)
+        order = Event.id.desc() if latest else Event.id
         with self._sessions() as s:
-            return list(
-                s.scalars(
-                    select(Event)
-                    .where(Event.project_id == project_id, Event.id > after_id)
-                    .order_by(Event.id)
-                    .limit(limit)
-                )
-            )
+            events = list(s.scalars(query.order_by(order).limit(limit)))
+        return sorted(events, key=lambda e: e.id) if latest else events
 
     # ------------------------------------------------------------ worker protocol
 
@@ -450,6 +463,25 @@ class Board:
                     "task_id": str(task_id) if task_id else None,
                     "activity": activity,
                 },
+            )
+
+    def record_agent_speech(
+        self,
+        *,
+        project_id: uuid.UUID,
+        agent_id: str,
+        text: str,
+        task_id: uuid.UUID | None = None,
+    ) -> None:
+        """A short "what I'm doing" sentence, shown as a speech bubble in the office."""
+        with self._sessions.begin() as s:
+            record_event(
+                s,
+                project_id=project_id,
+                task_id=task_id,
+                agent_id=agent_id,
+                type=EventType.AGENT_SPEECH,
+                payload={"agent_id": agent_id, "text": text[:280]},
             )
 
     # ------------------------------------------------------------------ internals

@@ -69,6 +69,7 @@ Kontroller:
 cd backend && uv run pytest                  # testler (ofis_test DB'sini kullanır; -m live gerçek API)
 cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 cd frontend && npm run lint && npm run build
+cd frontend && npm run e2e                  # tarayıcı kontrolü (backend + supervisor + dev sunucusu açıkken)
 cd backend && uv run alembic revision --autogenerate -m "aciklama"   # yeni migration
 cd backend && uv run alembic check           # model ile migration'lar uyumlu mu (testte de kontrol edilir)
 ```

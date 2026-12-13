@@ -14,7 +14,12 @@ class Event(Base):
     """Append-only audit log. Every state change in the office becomes one row."""
 
     __tablename__ = "events"
-    __table_args__ = (Index("ix_events_project_id_id", "project_id", "id"),)
+    __table_args__ = (
+        Index("ix_events_project_id_id", "project_id", "id"),
+        Index("ix_events_project_id_agent_id_id", "project_id", "agent_id", "id"),
+    )
+    # Load server-side defaults (created_at) on INSERT so events can be published after commit.
+    __mapper_args__ = {"eager_defaults": True}  # noqa: RUF012
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     project_id: Mapped[uuid.UUID] = mapped_column(

@@ -11,3 +11,6 @@ workers: 1
 fake:
   duration_seconds: 3
   result_summary: "Datasheet'ler ve alternatifler araştırıldı"
+  speech:
+    - "Datasheet arıyorum"
+    - "Alternatif ürünleri karşılaştırıyorum"

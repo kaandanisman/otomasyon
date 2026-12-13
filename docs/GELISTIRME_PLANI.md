@@ -36,14 +36,20 @@ sonra gerçek ajanlar. En hızlı iş değeri veren modül BOM + fiyatlandırma 
 kaldırıldığında kırıldığı ayrıca doğrulandı.
 
 ## Sprint 2 — Canlı dijital ofis arayüzü
-- [ ] Redis pub/sub → WebSocket yayını, `TASARIM.md` §7'deki olay tipleri
-- [ ] Ofis sahnesi: odalar, ajan masaları, durum renkleri/animasyonu, konuşma balonu
-- [ ] Ajan detay paneli (mevcut görev, son olaylar)
-- [ ] Kanban görev panosu, canlı güncellenen
-- [ ] Alttaki prompt çubuğu (bu sprintte prompt sabit bir sahte görev ağacı oluşturur)
+- [x] Redis pub/sub → WebSocket yayını, `TASARIM.md` §7'deki olay tipleri
+- [x] Ofis sahnesi: odalar, ajan masaları, durum renkleri/animasyonu, konuşma balonu
+- [x] Ajan detay paneli (mevcut görev, son olaylar)
+- [x] Kanban görev panosu, canlı güncellenen
+- [x] Alttaki prompt çubuğu (bu sprintte prompt sabit bir sahte görev ağacı oluşturur)
 
 **Bitti sayılır:** Prompt girildiğinde sahte ajanların masalarında "çalışıyor" duruma geçtiği,
 görevlerin kanban'da sütun değiştirdiği, sayfa yenilenince durumun geri geldiği tarayıcıda görülüyor.
+
+✅ (2026-12-13) Tarayıcıda doğrulandı: `frontend/e2e/office.e2e.cjs` (`npm run e2e`) prompt verir, masaların
+"Çalışıyor"a geçtiğini, bir görevin Bekliyor → Çalışılıyor → Tamamlandı sütunlarından geçtiğini, yenilemeden önce
+ve sonra pano sayılarının aynı olduğunu ve 10 görevin bittiğini kontrol eder; konsolda hata olmamalı.
+Backend testleri: `backend/tests/test_live_events.py`. Backend yeniden başlatılınca arayüzün kendiliğinden
+yeniden bağlandığı da elle denendi.
 
 ## Sprint 3 — Gerçek ajan çalışma ortamı + Proje Müdürü
 - [ ] Claude Agent SDK ile ajan çalıştırıcı: kart → sistem prompt'u, izinli araçlar, limitler
