@@ -62,3 +62,48 @@ export interface OfficeEvent {
   agent_id: string | null;
   data: Record<string, unknown>;
 }
+
+export interface Upload {
+  id: string;
+  project_id: string;
+  filename: string;
+  size: number;
+  content_type: string;
+  sha256: string;
+  created_at: string;
+}
+
+/** A file an agent produced (e.g. the quote Excel). */
+export interface Artifact {
+  id: string;
+  project_id: string;
+  task_id: string | null;
+  agent_id: string | null;
+  kind: string;
+  filename: string;
+  size: number;
+  created_at: string;
+}
+
+export interface SectionRevision {
+  section: string;
+  revision: number;
+  written_by_task: string | null;
+  written_by_agent: string | null;
+  data: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface OpenQuestion {
+  id: string;
+  question: string;
+  asked_by?: string;
+  context?: string;
+  answer?: string;
+  answered_by?: string;
+}
+
+export interface PriceStats {
+  entries: number;
+  newest_price_date: string | null;
+}

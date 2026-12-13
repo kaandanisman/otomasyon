@@ -1,17 +1,28 @@
+# Araştırmacı: datasheet, teknik veri ve fiyat ipuçlarını kaynak URL'siyle bulur (web search/fetch).
 id: arastirmaci
 name: "Can — Araştırmacı"
 room: muhendislik
 avatar: engineer_2
-runtime: fake
+runtime: claude
+system_prompt: prompts/arastirmaci.md
 capabilities: [research.component, research.standard]
-reads: [meta, devices, bom]
+reads: ["*"]
 writes: [devices, notes]
-tools: [web.search, web.fetch]
+tools: [web.search, web.fetch, project_file.read, project_file.write, say]
+limits:
+  max_tokens_per_task: 300000
+  max_tool_calls: 30
 workers: 1
 fake:
   used_tokens: 25000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
-  result_summary: "Datasheet'ler ve alternatifler araştırıldı"
+  result_summary: "Datasheet'ler ve alternatifler araştırıldı (örnek veri)"
   speech:
     - "Datasheet arıyorum"
     - "Alternatif ürünleri karşılaştırıyorum"
+  outputs:
+    notes:
+      items:
+        - title: "XYZ-123 — Özel sensör braketi"
+          body: "Örnek veri: üretici bulunamadı; müşteriden çizim istenmeli."
+          sources: []

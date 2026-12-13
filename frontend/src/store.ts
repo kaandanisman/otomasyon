@@ -32,6 +32,7 @@ interface TrackedTask {
 export type Connection = "idle" | "connecting" | "replaying" | "live" | "offline";
 
 const EVENT_LOG_LIMIT = 400;
+const FILE_EVENTS = new Set(["upload.created", "artifact.created", "project_file.updated"]);
 
 interface OfficeState {
   agents: Agent[];
@@ -44,6 +45,8 @@ interface OfficeState {
   log: OfficeEvent[];
   seen: Set<number>;
   maxSeen: number;
+  /** Bumped when uploads, artifacts or Project File sections change (panels refetch). */
+  filesVersion: number;
   selectedAgentId: string | null;
 
   setAgents: (agents: Agent[]) => void;
@@ -61,6 +64,7 @@ const emptyProjectState = () => ({
   log: [] as OfficeEvent[],
   seen: new Set<number>(),
   maxSeen: 0,
+  filesVersion: 0,
 });
 
 export const useOffice = create<OfficeState>((set) => ({
@@ -87,10 +91,12 @@ export const useOffice = create<OfficeState>((set) => ({
       const agentLive = { ...s.agentLive };
       const speech = { ...s.speech };
       let maxSeen = s.maxSeen;
+      let filesVersion = s.filesVersion;
 
       for (const e of fresh) {
         seen.add(e.id);
         maxSeen = Math.max(maxSeen, e.id);
+        if (FILE_EVENTS.has(e.type)) filesVersion += 1;
         if (e.type === "task.created" || e.type === "task.updated") {
           const summary = e.data as unknown as TaskSummary;
           const prev = tasks[summary.id];
@@ -140,7 +146,7 @@ export const useOffice = create<OfficeState>((set) => ({
         }
       }
       const log = [...s.log, ...fresh].sort((a, b) => a.id - b.id).slice(-EVENT_LOG_LIMIT);
-      return { seen, tasks, agentLive, speech, log, maxSeen };
+      return { seen, tasks, agentLive, speech, log, maxSeen, filesVersion };
     }),
 }));
 

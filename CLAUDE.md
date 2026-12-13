@@ -69,12 +69,21 @@ cd backend && uv run python -m app.agents.worker --card proje-okuyucu   # tek wo
 Kontroller:
 ```
 cd backend && uv run pytest                  # testler (ofis_test DB'sini kullanır; -m live gerçek API)
-cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
+cd backend && uv run ruff check . ../generators ../mcp_servers && uv run ruff format --check . ../generators ../mcp_servers
+cd backend && uv run mypy app tests ../generators ../mcp_servers
 cd frontend && npm run lint && npm run build
 cd frontend && npm run e2e                  # tarayıcı kontrolü (backend + supervisor + dev sunucusu açıkken)
 cd backend && uv run pytest -m live          # gerçek API testi (ANTHROPIC_API_KEY gerekli; varsayılan olarak atlanır)
 cd backend && uv run alembic revision --autogenerate -m "aciklama"   # yeni migration
 cd backend && uv run alembic check           # model ile migration'lar uyumlu mu (testte de kontrol edilir)
+```
+Araçlar (depo kökünden; `mcp_servers` backend ortamını kullanır):
+```
+uv run --project backend python -m mcp_servers.pricing_db import fiyat.xlsx --source "Distribütör X 2026/10"
+uv run --project backend python -m mcp_servers.pricing_db lookup 3RT2015-1BB41
+uv run --project backend python -m mcp_servers.eplan_reader.compare projeler/* --detay   # BOM eşleşme oranı
+uv run --project backend python -m mcp_servers.eplan_reader --root <klasör>              # MCP sunucusu (stdio)
+cd backend && uv run python tests/fixtures/projects/make_fixtures.py                    # sentetik test projeleri
 ```
 
 ## Değişmez kurallar

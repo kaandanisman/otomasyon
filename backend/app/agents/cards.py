@@ -34,6 +34,15 @@ class CardLimits(BaseModel):
     max_tool_calls: int = Field(default=60, gt=0)
 
 
+class FakeToolCall(BaseModel):
+    """A tool the fake runs after staging its outputs (e.g. create the quote Excel)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str = Field(min_length=1)
+    input: dict[str, Any] = Field(default_factory=dict)
+
+
 class FakeBehavior(BaseModel):
     """Behaviour of a `runtime: fake` agent: wait, then write fixed results."""
 
@@ -50,6 +59,8 @@ class FakeBehavior(BaseModel):
     fail_times: int = Field(default=0, ge=0)
     # Child tasks the run creates (a fake Proje Müdürü's plan); keys link dependencies.
     new_tasks: list[TaskSpec] = Field(default_factory=list)
+    # Card tools to call once outputs are staged; failures become warnings in the summary.
+    tool_calls: list[FakeToolCall] = Field(default_factory=list)
 
 
 class AgentCard(BaseModel):

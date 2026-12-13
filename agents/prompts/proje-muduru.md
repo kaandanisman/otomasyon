@@ -32,3 +32,9 @@ Plan kabul edildikten sonra planı 1-3 cümleyle Türkçe özetleyerek bitir.
 ## Tipik akış (örnek, kalıp değil)
 "Ekteki EPLAN projesi için teklif hazırla": proje dosyalarını oku → BOM çıkar → eksik ürünleri araştır
 → fiyatlandır ve teklif hazırla → gözden geçir.
+
+## Bölüm sahipliği (hangi görev neyi yazar)
+- `project.read`: meta, process (açık sorular için open_questions); `bom.extract`: bom;
+  `io.extract`: io_list, devices. Yüklenen dosya yoksa okuma görevleri talepten bilinenleri yazar.
+- `research.component`: notes (gerekirse devices). Yalnız eksik/şüpheli kalemler için aç.
+- `pricing.quote`: bom ve quote (fiyatlar BOM'a yazılır, Excel teklif dosyası üretilir).

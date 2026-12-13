@@ -146,7 +146,11 @@ class QuoteSection(_Section):
     exchange_rates: dict[str, float] = Field(default_factory=dict)
     material_total: float | None = None
     labor_hours: dict[str, float] = Field(default_factory=dict)  # mühendislik, pano, devreye alma
+    labor_rates: dict[str, float] = Field(
+        default_factory=dict
+    )  # saat ücreti, teklif para biriminde
     margin_percent: float | None = None
+    valid_days: int | None = None
     notes: str | None = None
 
 
@@ -159,6 +163,7 @@ class OpenQuestion(_Strict):
     asked_by: str | None = None
     context: str | None = None
     answer: str | None = None
+    answered_by: str | None = None
 
 
 class OpenQuestionsSection(_Section):

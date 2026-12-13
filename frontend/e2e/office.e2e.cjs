@@ -1,5 +1,7 @@
 const { chromium } = require('playwright');
-// Sprint 2-3 acceptance check, in a real browser:
+// Sprint 2-4 acceptance check, in a real browser:
+//   (Sprint 4) the prompt goes with an EPLAN export -> uploads list, open question answered,
+//   the pricing agent's quote Excel appears under "Çıktılar" and downloads.
 //   prompt -> one planning task -> the Proje Müdürü's plan lands on the board
 //   -> agents start working at their desks -> tasks move across kanban columns
 //   -> page reload restores the same state -> everything finishes -> cost is shown.
@@ -32,8 +34,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.fill('input[placeholder="Proje adı"]', 'Dolum hattı ' + Date.now());
   await page.click('text=Oluştur');
   await page.waitForFunction(() => document.querySelector('[data-testid=connection]')?.textContent === 'Canlı');
+  await page.setInputFiles('[data-testid=file-input]',
+    path.join(__dirname, '../../backend/tests/fixtures/projects/konveyor/teileliste.xml'));
+  await page.waitForSelector('[data-testid=attached-files] li');
   await page.fill('input[aria-label="İş tarifi"]', 'Ekteki EPLAN projesi için teklif ve PLC yazılımı hazırla');
   await page.click('button[type=submit]');
+  await page.waitForSelector('[data-testid=uploads] li:has-text("teileliste.xml")', { timeout: 10000 });
+  console.log('yüklenen dosya listede: teileliste.xml');
 
   // 0) one planning task first, then the plan arrives under it
   await page.waitForSelector('li:has(> div:text-is("Talebi incele ve işi planla"))', { timeout: 10000 });
@@ -88,12 +95,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   if (!/\d/.test(cost) || /\$0,00$/.test(cost.trim()) || taskCosts === 0) throw new Error('maliyet görünmüyor');
   await page.screenshot({ path: `${S}/ofis-bitti.png`, fullPage: true });
 
+  // 6) Sprint 4: open question answered, quote Excel downloadable
+  const answerBox = page.locator('[data-testid=open-questions] input').first();
+  await answerBox.fill('IP54');
+  await page.click('[data-testid=open-questions] button:text("Cevapla")');
+  await page.waitForSelector('[data-testid=open-questions] li:has-text("✓ IP54")', { timeout: 10000 });
+  console.log('açık soru cevaplandı: IP54');
+  const link = page.locator('[data-testid=artifacts] a:has-text("teklif.xlsx")');
+  await link.waitFor({ timeout: 10000 });
+  const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+  const file = await download.path();
+  const bytes = fs.readFileSync(file);
+  if (bytes.subarray(0, 2).toString() !== 'PK') throw new Error('Excel indirilemedi');
+  console.log('teklif Excel indirildi:', download.suggestedFilename(), bytes.length, 'bayt');
+  await page.locator('[data-testid=project-panel]').screenshot({ path: `${S}/proje-paneli.png` });
+
   await page.click('[data-testid="desk-proje-muduru"]');
   await page.waitForSelector('[data-testid=agent-panel]');
   await page.screenshot({ path: `${S}/ajan-paneli.png` });
   console.log('konsol hataları:', errors.length ? errors : 'yok');
   if (errors.length) throw new Error('konsolda hata var');
   console.log('ajan harcaması:', await page.textContent('[data-testid=agent-cost]'));
-  console.log('Sprint 3 tarayıcı kontrolü: GEÇTİ');
+  console.log('Sprint 4 tarayıcı kontrolü: GEÇTİ');
   await browser.close();
 })().catch((e) => { console.error('HATA', e); process.exit(1); });

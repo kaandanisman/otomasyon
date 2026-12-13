@@ -1,17 +1,47 @@
+# Proje Okuyucu: EPLAN export'larını okuyup Proje Dosyası'na yapılandırılmış veri yazar.
+# LLM_MODE=fake iken `fake` bölümü çalışır: örnek (şemaya uygun) bölümler yazar.
 id: proje-okuyucu
 name: "Elif — Proje Okuyucu"
 room: muhendislik
 avatar: engineer_1
-runtime: fake
+runtime: claude
+system_prompt: prompts/proje-okuyucu.md
 capabilities: [project.read, io.extract, bom.extract]
-reads: []
+reads: ["*"]
 writes: [meta, process, io_list, devices, bom, open_questions]
-tools: [eplan_reader.parts_list, eplan_reader.plc_assignment]
+tools:
+  - eplan_reader.inspect_file
+  - eplan_reader.read_parts_list
+  - eplan_reader.read_plc_assignment
+  - project_file.read
+  - project_file.write
+  - say
+limits:
+  max_tokens_per_task: 300000
+  max_tool_calls: 30
 workers: 1
 fake:
   used_tokens: 30000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
-  result_summary: "EPLAN export'ları okundu"
+  result_summary: "EPLAN export'ları okundu (örnek veri)"
   speech:
-    - "parts_list.xml okunuyor"
+    - "Parça listesini okuyorum"
     - "PLC atama listesini çıkarıyorum"
+  outputs:
+    meta: {plc_family: "S7-1500", hmi: "WinCC Unified", standards: ["EN 60204-1"]}
+    process: {description: "Örnek veri: süreç bilgisi dosyalarda yok", operating_modes: [otomatik, manuel]}
+    bom:
+      items:
+        - {item_no: 1, order_number: "6ES7515-2AM02-0AB0", manufacturer: Siemens, description: "CPU 1515-2 PN", qty: 1, source: "ornek#1"}
+        - {item_no: 2, order_number: "6ES7521-1BL00-0AB0", manufacturer: Siemens, description: "DI 32x24VDC", qty: 2, source: "ornek#2"}
+        - {item_no: 3, order_number: "3RV2011-1EA10", manufacturer: Siemens, description: "Motor koruma şalteri 2.8-4A", qty: 4, source: "ornek#3"}
+        - {item_no: 4, order_number: "XYZ-123", manufacturer: Bilinmiyor, description: "Özel sensör braketi", qty: 6, source: "ornek#4"}
+    io_list:
+      items:
+        - {tag: "S01_EStop", address: "%I0.0", type: DI, device: "-S01", description: "Acil stop", safety_related: true, source: "ornek#1"}
+        - {tag: "B01_Part", address: "%I0.1", type: DI, device: "-B01", description: "Parça var sensörü", source: "ornek#2"}
+        - {tag: "M01_Run", address: "%Q0.0", type: DO, device: "-M01", description: "Konveyör motoru çalış", source: "ornek#3"}
+    devices:
+      items:
+        - {tag: "-M01", kind: motor, description: "Konveyör motoru", source: "ornek#3"}
+        - {tag: "-B01", kind: sensor, description: "Parça var sensörü", source: "ornek#2"}

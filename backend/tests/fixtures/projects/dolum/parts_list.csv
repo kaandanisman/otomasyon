@@ -1,0 +1,10 @@
+Device tag,Part number,Manufacturer,Designation,Quantity
+-K10,SIE.6ES7511-1AK02-0AB0,,CPU 1511-1 PN,1
+-K11,SIE.6ES7521-1BH00-0AB0,,DI 16x24VDC BA,2
+-K12,SIE.6ES7522-1BH01-0AB0,,DQ 16x24VDC/0.5A BA,1
+-K13,SIE.6ES7531-7KF00-0AB0,,AI 8xU/I/RTD/TC ST,1
+-U20,SIE.6SL3210-1KE12-3UF2,,"SINAMICS G120C 0,75 kW",3
+-B30,IFM.PN7092,ifm electronic,Basınç sensörü 0..10 bar,2
+-B31,,,Seviye sensörü (sipariş no yok),1
+-X1,PXC.3209510,,"Klemens PT 2,5",40
+-HMI,SIE.6AV2128-3GB06-0AX1,,TP700 Unified Comfort,1

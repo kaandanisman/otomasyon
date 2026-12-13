@@ -1,5 +1,6 @@
 """Shared fixtures. Tests run against TEST_DATABASE_URL, never the dev database."""
 
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -22,7 +23,9 @@ from app.main import create_app
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 FIXTURE_CARDS = Path(__file__).parent / "fixtures" / "cards"
-TABLES = "projects, tasks, events, approvals, project_file_revisions"
+TABLES = (
+    "projects, tasks, events, approvals, project_file_revisions, uploads, artifacts, price_entries"
+)
 
 
 def make_alembic_config() -> Config:
@@ -38,6 +41,7 @@ def _use_test_database() -> Iterator[None]:
     mp = pytest.MonkeyPatch()
     # setenv also reaches worker subprocesses started by tests.
     mp.setenv("DATABASE_URL", get_settings().test_database_url)
+    mp.setenv("STORAGE_DIR", tempfile.mkdtemp(prefix="ofis-test-storage-"))
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()

@@ -16,6 +16,7 @@ import threading
 import uuid
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 from app.agents.cards import AgentCard, AgentRegistry, load_registry
 from app.agents.executors import (
@@ -31,7 +32,9 @@ from app.board.plan import PlanLimits
 from app.board.service import Board
 from app.config import Settings, get_settings
 from app.db import get_sessionmaker
+from app.files.service import FileStore, absolute
 from app.models import ProjectSection, Task, TaskStatus
+from mcp_servers.pricing_db import lookup as lookup_prices
 
 log = logging.getLogger("app.worker")
 
@@ -91,6 +94,7 @@ class Worker:
             cap for c in (registry.all() if registry else [card]) for cap in c.approval_required_for
         )
         self.stop_event = threading.Event()
+        self.files = FileStore(board.sessions)
 
     # ---------------------------------------------------------------- main loop
 
@@ -180,6 +184,9 @@ class Worker:
             known_capabilities=self.known_capabilities or frozenset(),
             approval_capabilities=self.approval_capabilities,
             plan_limits=self.board.plan_limits,
+            list_uploads=lambda: [u.filename for u in self.files.list_uploads(task.project_id)],
+            upload_path=lambda name: absolute(self.files.find_upload(task.project_id, name).path),
+            lookup_prices=self._lookup_prices,
         )
         final_status = AgentStatus.IDLE
         try:
@@ -210,6 +217,7 @@ class Worker:
                 used_tokens=result.used_tokens,
                 cost_usd=result.cost_usd,
                 new_tasks=result.new_tasks,
+                artifacts=result.artifacts,
                 known_capabilities=self.known_capabilities,
             )
             if status is TaskStatus.failed:
@@ -227,6 +235,10 @@ class Worker:
                 status=final_status,
                 task_id=task.id,
             )
+
+    def _lookup_prices(self, order_numbers: list[str]) -> list[dict[str, Any]]:
+        with self.board.sessions() as s:
+            return lookup_prices(s, order_numbers)
 
     def _heartbeat_loop(
         self,

@@ -4,6 +4,7 @@ import { KanbanBoard } from "./board/KanbanBoard";
 import { Header } from "./Header";
 import { AgentPanel } from "./office/AgentPanel";
 import { OfficeScene } from "./office/OfficeScene";
+import { ProjectPanel } from "./project/ProjectPanel";
 import { PromptBar } from "./prompt/PromptBar";
 import { useOffice } from "./store";
 import { useProjectSocket } from "./useProjectSocket";
@@ -40,6 +41,7 @@ export default function App() {
       <Header />
       <main className="mx-auto flex max-w-7xl flex-col gap-8 px-4 py-6">
         <OfficeScene />
+        <ProjectPanel />
         <KanbanBoard />
       </main>
       <AgentPanel />

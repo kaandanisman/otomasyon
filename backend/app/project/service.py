@@ -19,6 +19,7 @@ def write_section(
     data: Any,
     task_id: uuid.UUID | None = None,
     agent_id: str | None = None,
+    written_by: str | None = None,
 ) -> ProjectFileRevision:
     """Append a new revision of `section`. Must run inside the caller's transaction.
 
@@ -41,7 +42,7 @@ def write_section(
         section=section,
         revision=(current or 0) + 1,
         written_by_task=task_id,
-        written_by_agent=agent_id,
+        written_by_agent=agent_id or written_by,
         data=data,
     )
     session.add(revision)
@@ -51,7 +52,11 @@ def write_section(
         task_id=task_id,
         agent_id=agent_id,
         type=EventType.PROJECT_FILE_UPDATED,
-        payload={"section": section.value, "revision": revision.revision},
+        payload={
+            "section": section.value,
+            "revision": revision.revision,
+            "written_by": agent_id or written_by,
+        },
     )
     return revision
 

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from app.agents.cards import AgentCard, FakeBehavior
 from app.board.plan import PlanLimits
+from app.files.service import StagedArtifact
 from app.llm.types import TokenUsage, UsageIteration
 from app.models import ProjectSection
 from app.schemas.task import TaskSpec
@@ -28,6 +29,14 @@ def _noop(*args: Any, **kwargs: Any) -> None:
 
 def _no_section(section: ProjectSection) -> tuple[int, Any] | None:
     return None
+
+
+def _no_upload(name: str) -> Path:
+    raise FileNotFoundError(name)
+
+
+def _no_prices(order_numbers: list[str]) -> list[dict[str, Any]]:
+    return [{"order_number": n, "found": False} for n in order_numbers]
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,11 @@ class TaskContext:
     known_capabilities: frozenset[str] = frozenset()
     approval_capabilities: frozenset[str] = frozenset()
     plan_limits: PlanLimits = field(default_factory=PlanLimits)
+    # Files the user uploaded to the project: names, and a name -> local path resolver.
+    list_uploads: Callable[[], list[str]] = list
+    upload_path: Callable[[str], Path] = _no_upload
+    # Our own price list (pricing_db): order numbers -> price records.
+    lookup_prices: Callable[[list[str]], list[dict[str, Any]]] = _no_prices
 
 
 @dataclass
@@ -66,6 +80,8 @@ class ExecutionResult:
     cost_usd: float = 0.0
     # Child tasks to put on the board when this task completes (a plan).
     new_tasks: list[TaskSpec] = field(default_factory=list)
+    # Files produced by the run (already on disk); registered when the task completes.
+    artifacts: list[StagedArtifact] = field(default_factory=list)
 
 
 class TaskCancelledError(Exception):
@@ -130,8 +146,14 @@ class FakeExecutor:
                 **self._behavior.outputs.get(section, {}),
             }
         cost = self._simulated_usage(task)
+        summary = self._behavior.result_summary
+        artifacts: list[StagedArtifact] = []
+        if self._behavior.tool_calls:
+            notes, artifacts = self._run_tools(task, outputs)
+            summary = " ".join([summary, *notes])
         return ExecutionResult(
-            result_summary=self._behavior.result_summary,
+            result_summary=summary,
+            artifacts=artifacts,
             outputs=outputs,
             used_tokens=self._behavior.used_tokens,
             cost_usd=cost,
@@ -140,6 +162,26 @@ class FakeExecutor:
             if task.input.get("expects_plan")
             else [],
         )
+
+    def _run_tools(
+        self, task: TaskContext, outputs: dict[ProjectSection, Any]
+    ) -> tuple[list[str], list[StagedArtifact]]:
+        from app.agents.tools import RunState, ToolInputError, api_name, build_tools
+
+        state = RunState(outputs=dict(outputs))
+        tools = {t.card_name: t for t in build_tools(self._card, task, state)}
+        notes: list[str] = []
+        for call in self._behavior.tool_calls:
+            tool = tools.get(call.tool)
+            if tool is None:
+                notes.append(f"({call.tool} kullanılamadı)")
+                continue
+            task.set_activity(tool.activity(call.input) or api_name(call.tool))
+            try:
+                tool.run(call.input)
+            except ToolInputError as exc:
+                notes.append(f"({call.tool}: {exc})")
+        return notes, state.artifacts
 
     def _simulated_usage(self, task: TaskContext) -> float:
         """Report the configured tokens like a model call would (cost UI without an API key)."""

@@ -17,12 +17,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.board.errors import InvalidTaskGraphError, NotFoundError, UnknownCapabilityError
 from app.board.plan import PlanLimits, plan_problems
 from app.events.recorder import EventType, record_event
+from app.files.service import StagedArtifact, register_artifact
 from app.models import (
     ACTIVE_STATUSES,
     Approval,
     ApprovalDecision,
     Event,
     Project,
+    ProjectFileRevision,
     ProjectSection,
     Task,
     TaskStatus,
@@ -68,6 +70,10 @@ class Board:
     ) -> None:
         self._sessions = session_factory
         self.plan_limits = plan_limits or PlanLimits()
+
+    @property
+    def sessions(self) -> sessionmaker[Session]:
+        return self._sessions
 
     # ------------------------------------------------------------------ projects
 
@@ -290,6 +296,7 @@ class Board:
         cost_usd: float = 0.0,
         new_tasks: Sequence[TaskSpec] = (),
         known_capabilities: Collection[str] | None = None,
+        artifacts: Sequence[StagedArtifact] = (),
     ) -> TaskStatus | None:
         """Finish a task: write its outputs, add its child tasks, release dependents.
 
@@ -321,6 +328,14 @@ class Board:
                     data=data,
                     task_id=task.id,
                     agent_id=agent_id,
+                )
+            for staged in artifacts:
+                register_artifact(
+                    s,
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    agent_id=agent_id,
+                    staged=staged,
                 )
             if new_tasks:
                 children = [sp.model_copy(update={"parent_id": task.id}) for sp in new_tasks]
@@ -502,6 +517,64 @@ class Board:
         with self._sessions() as s:
             revision = latest_section(s, project_id=project_id, section=section)
             return None if revision is None else (revision.revision, revision.data)
+
+    def project_file(self, project_id: uuid.UUID) -> list[ProjectFileRevision]:
+        """Latest revision of every section that has been written."""
+        with self._sessions() as s:
+            rows = s.scalars(
+                select(ProjectFileRevision)
+                .where(ProjectFileRevision.project_id == project_id)
+                .order_by(ProjectFileRevision.section, ProjectFileRevision.revision.desc())
+            )
+            latest: dict[ProjectSection, ProjectFileRevision] = {}
+            for row in rows:
+                latest.setdefault(row.section, row)
+            return list(latest.values())
+
+    def section_history(
+        self, project_id: uuid.UUID, section: ProjectSection
+    ) -> list[ProjectFileRevision]:
+        with self._sessions() as s:
+            return list(
+                s.scalars(
+                    select(ProjectFileRevision)
+                    .where(
+                        ProjectFileRevision.project_id == project_id,
+                        ProjectFileRevision.section == section,
+                    )
+                    .order_by(ProjectFileRevision.revision.desc())
+                )
+            )
+
+    def answer_open_question(
+        self, project_id: uuid.UUID, question_id: str, answer: str, *, answered_by: str
+    ) -> ProjectFileRevision:
+        """A person answers an open question: a new `open_questions` revision."""
+        with self._sessions.begin() as s:
+            current = latest_section(
+                s, project_id=project_id, section=ProjectSection.open_questions
+            )
+            data = dict(current.data) if current is not None else {"items": []}
+            items = [dict(i) for i in data.get("items", [])]
+            for item in items:
+                if item.get("id") == question_id:
+                    item["answer"] = answer
+                    item["answered_by"] = answered_by
+                    break
+            else:
+                raise NotFoundError(f"Açık soru bulunamadı: {question_id}")
+            data["items"] = items
+            revision = write_section(
+                s,
+                project_id=project_id,
+                section=ProjectSection.open_questions,
+                data=data,
+                agent_id=None,
+                written_by=answered_by,
+            )
+            s.flush()
+            s.refresh(revision)
+            return revision
 
     # ------------------------------------------------------------------- llm usage
 

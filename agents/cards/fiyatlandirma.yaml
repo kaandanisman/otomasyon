@@ -1,21 +1,48 @@
+# Fiyatlandırma: BOM'u kendi fiyat listemizden (gerekirse web tahmini) fiyatlandırır,
+# formüllü teklif Excel'ini üretir. Kaynaksız fiyat yazılmaz (CLAUDE.md kural 5).
 id: fiyatlandirma
 name: "Ayşe — Fiyatlandırma"
 room: muhasebe
 avatar: accountant_1
-runtime: fake
+runtime: claude
+system_prompt: prompts/fiyatlandirma.md
 capabilities: [pricing.quote]
-reads: [meta, bom]
+reads: ["*"]
 writes: [bom, quote]
-tools: [pricing_db.lookup, web.search, web.fetch, excel_writer.create_quote]
+tools:
+  - pricing_db.lookup
+  - web.search
+  - web.fetch
+  - excel_writer.create_quote
+  - project_file.read
+  - project_file.write
+  - say
 approval_required_for: [quote.send]
 limits:
-  max_tokens_per_task: 200000
+  max_tokens_per_task: 300000
   max_tool_calls: 60
 workers: 1
 fake:
   used_tokens: 18000  # LLM_MODE=fake: simüle edilen kullanım (maliyet göstergesi)
   duration_seconds: 3
-  result_summary: "BOM fiyatlandırıldı, taslak teklif hazır"
+  result_summary: "BOM fiyatlandırıldı, taslak teklif hazır (örnek veri)"
   speech:
     - "Fiyat listesinde sipariş numaralarını arıyorum"
     - "Teklif Excel'ini hazırlıyorum"
+  outputs:
+    bom:
+      items:
+        - {item_no: 1, order_number: "6ES7515-2AM02-0AB0", manufacturer: Siemens, description: "CPU 1515-2 PN", qty: 1, unit_price: 2450.0, currency: EUR, price_source: "örnek fiyat listesi", price_date: "2026-01-15", price_status: verified, source: "ornek#1"}
+        - {item_no: 2, order_number: "6ES7521-1BL00-0AB0", manufacturer: Siemens, description: "DI 32x24VDC", qty: 2, unit_price: 310.0, currency: EUR, price_source: "örnek fiyat listesi", price_date: "2026-01-15", price_status: verified, source: "ornek#2"}
+        - {item_no: 3, order_number: "3RV2011-1EA10", manufacturer: Siemens, description: "Motor koruma şalteri 2.8-4A", qty: 4, unit_price: 1450.0, currency: TRY, price_source: "https://example.com/urun/3RV2011-1EA10", price_date: "2026-02-01", price_status: web_estimate, source: "ornek#3"}
+        - {item_no: 4, order_number: "XYZ-123", manufacturer: Bilinmiyor, description: "Özel sensör braketi", qty: 6, source: "ornek#4"}
+    quote:
+      currency: EUR
+      exchange_rates: {TRY: 0.027}
+      labor_hours: {"Mühendislik": 16, "Yazılım (PLC/HMI)": 40, "Pano montajı": 24, "Devreye alma": 16}
+      labor_rates: {"*": 65}
+      margin_percent: 15
+      valid_days: 30
+      notes: "Örnek veri (LLM_MODE=fake)"
+  tool_calls:
+    - {tool: excel_writer.create_quote, input: {filename: teklif.xlsx}}

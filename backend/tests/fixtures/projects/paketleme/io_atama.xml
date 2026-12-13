@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PlcAssignment>
+  <Signal><Address>I0.0</Address><Symbol>Fotosel_1</Symbol><DT>-B1</DT><Comment>Ürün var</Comment></Signal>
+  <Signal><Address>I0.1</Address><Symbol>Fotosel_2</Symbol><DT>-B1</DT><Comment>Kutu var</Comment></Signal>
+  <Signal><Address>I0.7</Address><Symbol>Acil_Stop_OK</Symbol><DT>-S1</DT><Comment>Acil stop rölesi OK</Comment></Signal>
+  <Signal><Address>Q0.0</Address><Symbol>Bant_Motor</Symbol><DT>-K1</DT><Comment>Bant motoru</Comment></Signal>
+  <Signal><Address>Q0.1</Address><Symbol>Itici</Symbol><DT></DT><Comment>Pnömatik itici</Comment></Signal>
+  <Signal><Address>X9.9</Address><Symbol>Hatali</Symbol><DT></DT><Comment>Geçersiz adres</Comment></Signal>
+</PlcAssignment>

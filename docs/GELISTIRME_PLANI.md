@@ -77,16 +77,37 @@ geçersiz yetenek adı içeren plan reddedilip yeniden isteniyor; maliyet arayü
   `test_live_planner_builds_a_sensible_tree` doğrular.
 
 ## Sprint 4 — MVP: Proje okuma + BOM + Fiyatlandırma + Excel
-- [ ] `mcp_servers/eplan_reader`: EPLAN parça listesi XML'i ve PLC atama listesini okuyup yapılandırılmış veri döner
-- [ ] `proje-okuyucu` ajanı: `meta`, `io_list`, `devices`, `bom` bölümlerini doldurur; belirsizlikleri `open_questions`'a yazar
-- [ ] `mcp_servers/pricing_db`: kendi fiyat tablomuz (CSV/Excel içe aktarma ile doldurulur), sipariş no ile arama
-- [ ] `arastirmaci` ajanı: web arama + sayfa okuma; datasheet ve fiyat tahmini (kaynak URL'siyle)
-- [ ] `fiyatlandirma` ajanı + `generators/excel`: Malzeme / İşçilik / Özet sayfaları, formüllü, kur ve marj parametreli
-- [ ] Arayüz: yükleme, `open_questions` cevaplama, Excel indirme
+- [x] `mcp_servers/eplan_reader`: EPLAN parça listesi XML'i ve PLC atama listesini okuyup yapılandırılmış veri döner
+- [x] `proje-okuyucu` ajanı: `meta`, `io_list`, `devices`, `bom` bölümlerini doldurur; belirsizlikleri `open_questions`'a yazar
+- [x] `mcp_servers/pricing_db`: kendi fiyat tablomuz (CSV/Excel içe aktarma ile doldurulur), sipariş no ile arama
+- [x] `arastirmaci` ajanı: web arama + sayfa okuma; datasheet ve fiyat tahmini (kaynak URL'siyle)
+- [x] `fiyatlandirma` ajanı + `generators/excel`: Malzeme / İşçilik / Özet sayfaları, formüllü, kur ve marj parametreli
+- [x] Arayüz: yükleme, `open_questions` cevaplama, Excel indirme
 
 **Bitti sayılır:** Test setindeki en az 3 geçmiş proje için üretilen BOM, elle hazırlanmış BOM ile
 kalem bazında karşılaştırılıyor (eşleşme oranı raporlanıyor); her fiyat satırında kaynak ve tarih var;
 Excel'de toplamlar formül.
+
+🟡 (2026-12-13) Mekanizma tamam ve test edildi; **gerçek proje verisiyle doğrulama bekliyor**:
+- Karşılaştırma: `uv run --project backend python -m mcp_servers.eplan_reader.compare <klasör>... --detay`.
+  Üç **sentetik** proje (`backend/tests/fixtures/projects/`: DE etiketli XML + cp1252 CSV, EN CSV + XLSX,
+  TR başlıklı XLSX + düz XML) için sonuç: konveyör 6/7, dolum 8/9, paketleme 7/7 →
+  **toplam 21/23 birebir (%91,3)**. Farklar bilinçli: elle listede fazladan klemens, eksik güç kaynağı satırı,
+  sipariş no'su EPLAN'da boş olan sensör (`open_questions`'a düşmesi gereken durum). Testler:
+  `tests/test_bom_compare.py`, `tests/test_eplan_reader.py`.
+- **Açık:** plandaki "geçmiş proje" gerçek EPLAN export'ları ve elle hazırlanmış BOM'larla ölçülmeli. Gereken:
+  3–5 gerçek proje (parça listesi + PLC atama listesi export'u + o projenin elle BOM'u) ve gerçek bir fiyat listesi.
+  Klasör başına `elle_bom.*` adıyla konulup yukarıdaki komut çalıştırılır.
+- Kaynak ve tarih: `BomItem` şeması fiyatı olan kalemde `currency`, `price_source`, `price_date` olmadan yazmayı
+  reddeder; fiyat listesi kaynaksız/tarihsiz satırı içe almaz; Excel'de kaynaksız fiyat "Doğrulanmadı", fiyatsız
+  kalem "Fiyat yok" olarak işaretlenir ve Özet'te sayılır.
+- Excel: tüm toplamlar formül (`tests/test_excel_generator.py`; formüller LibreOffice ile gerçekten hesaplanıp
+  beklenen değerlerle karşılaştırılıyor), altın çıktı `tests/golden/excel/quote_basic.json`.
+- Ajanlar: araç döngüsü senaryolu LLM ile test edildi (`tests/test_sprint4_agents.py`: dosya okuma + BOM yazma,
+  fiyat listesi + Excel artifact, web arama `pause_turn` + container). Gerçek modelle ve gerçek web aramasıyla
+  henüz denenmedi (bu ortamda API anahtarı yok).
+- Arayüz: `npm run e2e` (`LLM_MODE=fake`) EPLAN dosyası ekli prompt → yükleme listede → 10 görev biter →
+  açık soru cevaplanır → `teklif.xlsx` indirilir (`docs/img/sprint4-proje-paneli.png`).
 
 ## Sprint 5 — Onaylar ve güvenilirlik
 - [ ] Onay kapıları (kartta `approval_required_for`), onay kutusu arayüzü, karar sonrası görevin devamı

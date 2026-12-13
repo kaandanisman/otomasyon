@@ -25,6 +25,7 @@ class LLMRequest:
     tools: list[dict[str, Any]] = field(default_factory=list)
     max_tokens: int = 16_000
     effort: str = "high"
+    container: str | None = None
 
 
 class LLMError(Exception):
@@ -66,6 +67,8 @@ class AnthropicLLMClient:
             "betas": [FALLBACK_BETA],
             "fallbacks": "default",
         }
+        if request.container:
+            params["container"] = request.container
         try:
             message = self._client.beta.messages.create(**params)
         except TypeError as exc:
@@ -93,10 +96,19 @@ class AnthropicLLMClient:
             usage=_usage(message.usage, message.model),
             stop_details=message.stop_details.to_dict() if message.stop_details else None,
             fallback_used=any(b.get("type") == "fallback" for b in content),
+            container_id=getattr(getattr(message, "container", None), "id", None),
         )
 
 
 def _usage(usage: Any, model: str) -> TokenUsage:
+    server = getattr(usage, "server_tool_use", None)
+    searches = int(getattr(server, "web_search_requests", 0) or 0)
+    fetches = int(getattr(server, "web_fetch_requests", 0) or 0)
+    tokens = _token_usage(usage, model)
+    return TokenUsage(tokens.iterations, web_search_requests=searches, web_fetch_requests=fetches)
+
+
+def _token_usage(usage: Any, model: str) -> TokenUsage:
     iterations = getattr(usage, "iterations", None) or []
     sampled = [it for it in iterations if it.type in ("message", "fallback_message")]
     if sampled:

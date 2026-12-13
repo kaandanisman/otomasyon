@@ -1,0 +1,8 @@
+SPS-Adresse;Symbolische Adresse;BMK;Funktionstext
+E0.0;S1_Start;=A1+S1-S1;Start-Taster
+E0.1;S2_Stop;=A1+S1-S2;Stopp-Taster
+E0.2;Q1_OK;=A1+S1-Q1;Motorschutz 1 OK
+E0.3;;;
+A0.0;K1_Motor1;=A1+S1-K1;Förderband 1 Motor
+A0.1;K2_Motor2;=A1+S1-K2;Förderband 2 Motor
+EW64;B1_Hiz;=A1+S1-B1;Geschwindigkeit 4-20 mA

@@ -11,6 +11,7 @@ completes (or drops them when it fails).
 
 import json
 import logging
+from datetime import date
 from typing import Any
 
 from app.agents.cards import AgentCard
@@ -21,7 +22,7 @@ from app.agents.executors import (
     TaskCancelledError,
     TaskContext,
 )
-from app.agents.tool_names import PROPOSE_PLAN
+from app.agents.tool_names import PROPOSE_PLAN, SERVER_TOOLS
 from app.agents.tools import (
     RunState,
     Tool,
@@ -35,6 +36,7 @@ from app.llm import AnthropicLLMClient, LLMClient, LLMError, LLMRequest, LLMResp
 log = logging.getLogger("app.agents.claude")
 
 MAX_NUDGES = 2
+MAX_PAUSES = 5  # server-tool loops (web search) the API paused; resumed this many times
 SUMMARY_LIMIT = 2000
 TOOL_RESULT_LIMIT = 60_000
 
@@ -61,6 +63,8 @@ class _Run:
         self.task = task
         self.state = RunState()
         self.tools = {t.definition["name"]: t for t in build_tools(self.card, task, self.state)}
+        self.server_tools = [dict(d) for n, d in SERVER_TOOLS.items() if n in self.card.tools]
+        self.container: str | None = None
         self.used_tokens = 0
         self.cost_usd = 0.0
         self.tool_calls = 0
@@ -72,11 +76,22 @@ class _Run:
 
     def execute(self) -> ExecutionResult:
         nudges = 0
+        pauses = 0
         while True:
             if self.task.cancelled.is_set():
                 raise TaskCancelledError()
             response = self._call()
             self.messages.append({"role": "assistant", "content": response.content})
+            if response.container_id:
+                self.container = response.container_id
+            self._report_server_tools(response)
+
+            if response.stop_reason == "pause_turn":
+                # The server paused its own tool loop: re-send as is, no extra user turn.
+                pauses += 1
+                if pauses > MAX_PAUSES:
+                    raise self._error("Sunucu araç döngüsü çok uzun sürdü", retryable=True)
+                continue
 
             if response.stop_reason == "refusal":
                 raise self._error(
@@ -115,9 +130,10 @@ class _Run:
             model=self.ex._model,
             system=self.ex._system,
             messages=self.messages,
-            tools=[t.definition for t in self.tools.values()],
+            tools=[t.definition for t in self.tools.values()] + self.server_tools,
             max_tokens=self.ex._options.max_tokens,
             effort=self.ex._options.effort,
+            container=self.container,
         )
         try:
             response = self.ex._client.create(request)
@@ -132,7 +148,7 @@ class _Run:
                 "model": response.model,
                 "stop_reason": response.stop_reason,
                 "fallback_used": response.fallback_used,
-                "tools": [b.get("name") for b in response.tool_uses],
+                "tools": [b.get("name") for b in response.tool_uses + response.server_tool_uses],
                 **usage.as_dict(),
                 "task_used_tokens": self.task.used_tokens + self.used_tokens,
                 "task_cost_usd": round(self.cost_usd, 6),
@@ -145,6 +161,15 @@ class _Run:
                 retryable=False,
             )
         return response
+
+    def _report_server_tools(self, response: LLMResponse) -> None:
+        for block in response.server_tool_uses:
+            args = block.get("input") if isinstance(block.get("input"), dict) else {}
+            assert isinstance(args, dict)
+            if block.get("name") == "web_search":
+                self.task.set_activity(f"Web'de aranıyor: {str(args.get('query', ''))[:80]}")
+            elif block.get("name") == "web_fetch":
+                self.task.set_activity(f"Sayfa okunuyor: {str(args.get('url', ''))[:80]}")
 
     def _run_tools(self, response: LLMResponse) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
@@ -209,6 +234,7 @@ class _Run:
             used_tokens=self.used_tokens,
             cost_usd=self.cost_usd,
             new_tasks=list(self.state.plan or []),
+            artifacts=list(self.state.artifacts),
         )
 
     def _error(self, message: str, *, retryable: bool) -> ExecutorError:
@@ -225,7 +251,11 @@ class _Run:
             "yazilacak_bolumler": [s.value for s in writable_sections(self.card, self.task)],
             "okunabilir_bolumler": [s.value for s in readable_sections(self.card)],
             "deneme": self.task.attempt,
+            "bugun": date.today().isoformat(),
         }
+        uploads = self.task.list_uploads()
+        if uploads:
+            brief["yuklenen_dosyalar"] = sorted(set(uploads))
         if any(t.card_name == PROPOSE_PLAN for t in self.tools.values()):
             brief["ofisteki_yetenekler"] = sorted(self.task.known_capabilities)
         return (

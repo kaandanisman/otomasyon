@@ -1,7 +1,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
 from app.agents.cards import AgentRegistry
 from app.api.deps import get_board, get_registry
@@ -56,7 +56,11 @@ def create_tasks(
     "/{project_id}/prompt", response_model=list[TaskRead], status_code=status.HTTP_201_CREATED
 )
 def submit_prompt(
-    project_id: uuid.UUID, body: PromptCreate, board: BoardDep, registry: RegistryDep
+    project_id: uuid.UUID,
+    body: PromptCreate,
+    request: Request,
+    board: BoardDep,
+    registry: RegistryDep,
 ) -> list[TaskRead]:
     """The prompt bar: one planning task; whoever can plan (Proje Müdürü) breaks it down.
 
@@ -70,7 +74,9 @@ def submit_prompt(
         capability=capability,
         input={
             "prompt": body.text,
-            "uploads": body.uploads,
+            # Default: every file uploaded to the project so far.
+            "uploads": body.uploads
+            or sorted({u.filename for u in request.app.state.files.list_uploads(project_id)}),
             "expects_plan": True,
             "optional_sections": [ProjectSection.open_questions.value],
         },

@@ -18,6 +18,7 @@ from app.agents.cards import AgentCard
 from app.agents.executors import TaskContext
 from app.agents.tool_names import PROPOSE_PLAN, READ, SAY, WRITE
 from app.board.plan import plan_problems
+from app.files.service import StagedArtifact
 from app.models import ProjectSection
 from app.schemas.project_file import SectionValidationError, validate_section
 from app.schemas.task import TaskSpec
@@ -38,6 +39,7 @@ class RunState:
     outputs: dict[ProjectSection, Any] = field(default_factory=dict)
     plan: list[TaskSpec] | None = None
     plan_summary: str = ""
+    artifacts: list[StagedArtifact] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,18 @@ def build_tools(card: AgentCard, task: TaskContext, state: RunState) -> list[Too
         tools.append(_say_tool(task))
     if PROPOSE_PLAN in listed and task.known_capabilities and task.input.get("expects_plan"):
         tools.append(_plan_tool(task, state))
+    from app.agents.office_tools import build_office_tools
+
+    tools.extend(build_office_tools(card, task, state))
     return tools
+
+
+def current_section(task: TaskContext, state: RunState, section: ProjectSection) -> Any:
+    """This run's staged data for a section, else the committed one, else None."""
+    if section in state.outputs:
+        return state.outputs[section]
+    found = task.read_section(section)
+    return None if found is None else found[1]
 
 
 # --------------------------------------------------------------------------- read

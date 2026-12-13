@@ -136,8 +136,17 @@ Enum'lar PostgreSQL native enum değil, `VARCHAR + CHECK` olarak tutulur (migrat
   Olay, anlattığı durum değişikliğiyle **aynı transaction'da** yazılır; `id` sırası olay sırasıdır
   (`GET /api/projects/{id}/events?after_id=` ile kaldığı yerden okunur).
 - `approvals` — `id, task_id, question, options jsonb, decision?, comment?, decided_by?, decided_at?`
-- `artifacts` — üretilen dosyalar (Excel, SCL, XML, zip): `id, project_id, task_id, kind, path, created_at`
-- `uploads` — kullanıcının yüklediği dosyalar
+- `uploads` — kullanıcının yüklediği dosyalar: `id, project_id, filename, path, size, content_type, sha256,
+  created_at`. Dosya `STORAGE_DIR/projects/<proje>/uploads/<id>/<dosya adı>` altında durur (disk adı = görünen
+  ad, böylece okuyucuların `dosya#satır` kaynak referansları kullanıcının gördüğü adla eşleşir). En fazla 50 MB;
+  `path` her zaman `STORAGE_DIR`'e göreli ve dışına çıkamaz. Her yükleme bir `upload.created` olayıdır.
+- `artifacts` — ajanların ürettiği dosyalar (Excel, SCL, XML, zip): `id, project_id, task_id, agent_id, kind,
+  filename, path, size, created_at`. Ajan dosyayı çalışırken `projects/<proje>/artifacts/` altına yazar ve
+  **sahneler**; kaydı ve `artifact.created` olayını board, görevi tamamlarken aynı transaction'da yazar
+  (görev düşerse kayıt oluşmaz).
+- `price_entries` — kendi fiyat listemiz: `order_key` (normalize sipariş no), `order_number, manufacturer,
+  description, unit_price, currency, source, price_date`. Kaynağı, para birimi veya tarihi olmayan satır içe
+  aktarılmaz (CLAUDE.md kural 5). Aynı ürünün birden çok kaydı tutulur; arama en yeni `price_date`'i döner.
 
 ## 4. Görev yaşam döngüsü
 
@@ -232,7 +241,13 @@ Agent SDK'nın yerleşik dosya/bash araçlarına ihtiyaç yok, kapatmakla uğra�
 (2) her çağrının token ve maliyeti ayrı ayrı sayılır, bütçe çağrı arasında kesilebilir; (3) testlerde
 `LLMClient` protokolü sahte istemciyle (`ScriptedLLMClient`) değiştirilir; (4) Proje Dosyası ve plan
 değişiklikleri çalışma sırasında **sahnelenir**, görev bitince board tek transaction'da yazar.
-MCP araç sunucuları (Sprint 4+) aynı araç tablosuna eklenecek.
+
+**Karar (Sprint 4): MCP sunucuları + süreç içi araçlar.** `mcp_servers/eplan_reader` ve `mcp_servers/pricing_db`
+gerçek MCP sunucularıdır (stdio; ofis dışındaki MCP istemcileri için). Ofisin içinde aynı fonksiyonlar
+**süreç içinde** çağrılır (`agents/office_tools.py`): görev başına alt süreç açılmaz, dosya erişimi görevin
+kendi projesinin yüklemeleriyle sınırlanır (araç şemasında `enum`), testler ek altyapı istemez. Mantık tek
+yerde (`mcp_servers/` paketleri) olduğu için iki yol ayrışmaz. Web arama ve sayfa okuma Anthropic'in **sunucu
+araçlarıdır** (`web_search_20260318`, `web_fetch_20260318`); yerel kod çalışmaz.
 
 - **Kart → çalıştırma:** sistem prompt'u = kartın `system_prompt` dosyası (görevden göreve değişmez, önbelleğe
   alınır); görev bilgisi ilk kullanıcı mesajında JSON olarak (başlık, yetenek, girdi, okunur/yazılır bölümler,
@@ -252,6 +267,10 @@ MCP araç sunucuları (Sprint 4+) aynı araç tablosuna eklenecek.
   | `project_file.write` | bölümü baştan yazar; şemaya göre doğrular, hata modele `is_error` olarak döner | `writes` ∩ görevin `output_sections` boş değilse |
   | `say` | `agent.speech` olayı (konuşma balonu) | kartta varsa |
   | `task_board.propose_plan` | planı doğrular ve sahneler; hata mesajı geçerli yetenekleri listeler | kartta varsa ve görev `expects_plan` ise |
+  | `eplan_reader.inspect_file` / `.read_parts_list` / `.read_plc_assignment` | yüklenen dosyayı okur (XML/CSV/XLSX; DE/EN/TR sütun adları); BOM satırları sipariş no'ya göre toplanır, adresler IEC'ye çevrilir, her satır `dosya#satır` kaynağı taşır | kartta varsa ve projede yükleme varsa |
+  | `pricing_db.lookup` | sipariş no listesi → fiyat, para birimi, `price_source`, `price_date`, `price_status: verified` | kartta varsa |
+  | `excel_writer.create_quote` | bu görevde sahnelenmiş (yoksa kayıtlı) `bom` + `quote` + `meta` → formüllü Excel, artifact olarak sahnelenir | kartta varsa |
+  | `web.search` / `web.fetch` | sunucu araçları (en fazla 8 arama / 12 sayfa okuma); `pause_turn` gelirse asistan turu aynen geri gönderilir (en fazla 5 kez), `container` kimliği sonraki isteklere taşınır | kartta varsa |
 
   Her araç çağrısı otomatik bir `agent.status` (`working`, `activity` = "Proje Dosyası okunuyor: bom" gibi)
   yayınlar. Model bilinmeyen/izinsiz bir araç ya da bölüm isterse hata mesajı alır, görev düşmez.
@@ -263,16 +282,20 @@ MCP araç sunucuları (Sprint 4+) aynı araç tablosuna eklenecek.
   bütçe → kalıcı hata. Kimlik bilgisi: `.env` içinde `ANTHROPIC_API_KEY` (ya da `ant auth login`);
   yoksa `LLM_MODE=fake`.
 - **Maliyet:** fiyat tablosu `llm/pricing.py` (USD / milyon token, liste fiyatı; bilinmeyen model varsayılan
-  modelin fiyatıyla ve `price_estimated: true`). Her çağrı bir `llm.call` olayıdır; görev bitince/düşünce
-  token ve maliyet görevin `used_tokens` / `cost_usd` alanlarına eklenir.
+  modelin fiyatıyla ve `price_estimated: true`); web arama ayrıca arama başına $0,01. Her çağrı bir `llm.call`
+  olayıdır; görev bitince/düşünce token ve maliyet görevin `used_tokens` / `cost_usd` alanlarına eklenir.
+- **Görev özeti:** ilk kullanıcı mesajı ayrıca `bugun` (fiyat tarihi için) ve projede yükleme varsa
+  `yuklenen_dosyalar` içerir. Sistem prompt'u görevden göreve aynı kalır (önbellek).
+- **Sahte mod (`LLM_MODE=fake`):** kartın `fake` bloğu şemaya uygun örnek bölümler yazar; `fake.tool_calls`
+  ile kartın araçları da gerçekten çalıştırılabilir (ör. `fiyatlandirma` sahte modda da gerçek Excel üretir).
 
 ### İlk ajan kadrosu
 
 | id | Rol | Yetenekler | Okur | Yazar |
 |---|---|---|---|---|
 | `proje-muduru` | Prompt'u görevlere böler, sonuçları izler, kullanıcıya özet verir | `plan.decompose`, `plan.review` | tümü | görev panosu, `open_questions` |
-| `proje-okuyucu` | EPLAN export'ları ve dokümanları okur | `project.read`, `io.extract`, `bom.extract` | uploads | `meta`, `process`, `io_list`, `devices`, `bom` |
-| `arastirmaci` | Datasheet, standart, ürün alternatifi araştırır | `research.component`, `research.standard` | ilgili bölüm | notlar, `devices` zenginleştirme |
+| `proje-okuyucu` | EPLAN export'ları ve dokümanları okur | `project.read`, `io.extract`, `bom.extract` | uploads, tümü | `meta`, `process`, `io_list`, `devices`, `bom`, `open_questions` |
+| `arastirmaci` | Datasheet, standart, ürün alternatifi araştırır (web, kaynak URL'siyle) | `research.component`, `research.standard` | tümü | `notes`, `devices` zenginleştirme |
 | `fiyatlandirma` | BOM fiyatlandırır, teklif Excel'i üretir | `pricing.quote` | `bom`, `meta` | `bom`, `quote`, artifact |
 | `plc-yazilim` | PLC IR üretir, generator'ı çağırır, derleme hatalarını düzeltir | `plc.design`, `plc.generate` | `process`, `io_list`, `devices` | `plc_ir`, artifact |
 | `hmi-tasarim` | Ekran yapısı, tag bağlama, alarm listesi | `hmi.design` | `plc_ir`, `io_list` | `hmi_ir`, artifact |
@@ -315,9 +338,21 @@ Ekran listesi, şablon (header/navigasyon), her ekrandaki nesneler (motor facepl
 ve tag bağlantıları. `generators/hmi/` bunu WinCC Unified içe aktarma formatına çevirir (köprü fazında).
 
 ### Teklif Excel'i
-`generators/excel/` şablonlu çalışma kitabı üretir: `Malzeme` (BOM, fiyat kaynağı, tarih, durum),
-`İşçilik` (mühendislik/pano/devreye alma saatleri), `Özet` (formüllü toplamlar, kur, marj).
-Değerler formül olarak yazılır, sabit sayı olarak değil.
+`generators/excel/quote.py` (`build_quote_workbook` / `write_quote`) dört sayfa üretir:
+- `Parametreler`: teklif para birimi, kur tablosu (`quote.exchange_rates`), marj %, geçerlilik.
+- `Malzeme`: BOM satırları; birim fiyat ve para birimi girdi, `Kur` = `VLOOKUP` (Parametreler), teklif para
+  birimindeki birim fiyat ve satır toplamı formül; fiyat kaynağı, tarihi ve `Durum`
+  (Doğrulandı / Doğrulanmadı = web tahmini / Fiyat yok; renkli). Toplam `=SUM(...)`.
+- `İşçilik`: kalem, saat, saat ücreti (`labor_rates`, `"*"` = varsayılan), tutar formülü.
+- `Özet`: malzeme, işçilik, ara toplam, marj, genel toplam (hepsi formül) ve kontrol sayaçları
+  (`COUNTIF` ile doğrulanmamış / fiyatsız / kuru eksik satır sayısı).
+Değerler formül olarak yazılır, sabit sayı olarak değil. Altın çıktı: `tests/golden/excel/quote_basic.json`;
+formüllerin gerçekten hesaplandığı LibreOffice ile test edilir (`soffice` yoksa test atlanır).
+
+### BOM doğrulama (Sprint 4)
+`mcp_servers/eplan_reader/compare.py`: ofisin okuduğu BOM'u elle hazırlanmış BOM ile kalem bazında karşılaştırır
+(sipariş no anahtarı; yoksa açıklama). Her elle satırı `match` / `qty_diff` / `missing`, yalnız bizde olan
+`extra`; rapor: birebir eşleşme oranı ve bulunma oranı. Proje klasörü = parça listesi export'ları + `elle_bom.*`.
 
 ## 7. REST ve WebSocket
 
@@ -333,6 +368,14 @@ Değerler formül olarak yazılır, sabit sayı olarak değil.
 | GET | `/api/projects/{id}/events?after_id=&limit=&agent_id=&latest=` | `latest=true`: son `limit` olay |
 | GET | `/api/tasks/{id}` | |
 | GET | `/api/agents` | yüklü kartlar (ofis arayüzü için) |
+| POST/GET | `/api/projects/{id}/uploads` | çok parçalı `files` (en fazla 50 MB/dosya) / liste. Prompt'ta `uploads` verilmezse projenin tüm yüklemeleri planlama görevine girer |
+| GET | `/api/uploads/{id}/download`, `/api/artifacts/{id}/download` | dosya indirme |
+| GET | `/api/projects/{id}/artifacts` | ajan çıktıları |
+| GET | `/api/projects/{id}/project-file` | her bölümün son revizyonu (yazan ajan/görev) |
+| GET | `/api/projects/{id}/project-file/{section}` | bölümün revizyon geçmişi (yeniden eskiye) |
+| POST | `/api/projects/{id}/open-questions/{qid}/answer` | `{answer, answered_by?}` → `open_questions` bölümüne yeni revizyon (yazan: kullanıcı) |
+| POST | `/api/prices/import` | çok parçalı `file` (CSV/XLSX) + `source`; tanınmayan dosya → 422 |
+| GET | `/api/prices/stats` | kayıt sayısı, en yeni fiyat tarihi |
 
 ### 7.2 WebSocket olayları
 
@@ -353,9 +396,10 @@ kendi son uyguladığı olaydan daha eski bir olayla geri götürmez.
 | `task.created` / `task.updated` | görev özeti: panoyu yalnızca olaylardan kurmaya yeter (`task.updated` ayrıca `from_status`, varsa `reason`) |
 | `approval.requested` / `approval.resolved` | onay nesnesi |
 | `project_file.updated` | `section, revision, task_id` |
-| `artifact.created` | `artifact_id, kind, name` (Sprint 4) |
+| `artifact.created` | `artifact_id, kind, name, size` |
+| `upload.created` | `upload_id, filename, size` |
 | `project.created` | `name, customer` |
-| `llm.call` | `agent_id, model(s), stop_reason, fallback_used, tools[], input/output/cache token'ları, total_tokens, cost_usd, price_estimated, task_used_tokens, task_cost_usd` (+ `simulated` sahte modda) |
+| `llm.call` | `agent_id, model(s), stop_reason, fallback_used, tools[], input/output/cache token'ları, total_tokens, cost_usd, price_estimated, task_used_tokens, task_cost_usd, web_search_requests, web_fetch_requests` (+ `simulated` sahte modda) |
 
 Ajan çalıştırıcısı araç çağrılarını izleyip otomatik `agent.status.activity` üretir;
 `agent.speech` için ajanın kısa bir "şu an ne yapıyorum" cümlesi yazmasını sağlayan hafif bir araç sunulur
@@ -368,7 +412,10 @@ Worker görev başlarken `working` (activity = görev başlığı), bitince `idl
   animasyon/renk (boşta, düşünüyor, çalışıyor, onay bekliyor, hata). Ajana tıklayınca yan panelde:
   mevcut görevi, son olayları, kullandığı araçlar, ürettiği çıktılar.
 - **Görev panosu:** kanban sütunları = görev durumları; bağımlılıklar oklarla ya da görev detayında.
-- **Prompt çubuğu (altta, sabit):** metin + dosya yükleme; aktif proje seçili.
+- **Prompt çubuğu (altta, sabit):** metin + dosya ekleme (📎); dosyalar prompt'tan önce yüklenir; aktif proje seçili.
+- **Proje paneli (Sprint 4):** çıktılar (Excel indirme), yüklenen dosyalar, fiyat listesi içe aktarma, açık
+  sorular (satır içi cevaplama) ve Proje Dosyası bölümleri (revizyon, yazan, JSON görünümü). `upload.created`,
+  `artifact.created`, `project_file.updated` olayları gelince panel yeniden yüklenir.
 - **Onay kutusu:** bekleyen onaylar, sayaç rozeti; onayla/reddet/yorum.
 - **Proje Dosyası görüntüleyici:** bölümler, revizyon geçmişi, kim yazdı.
 - Arayüz dili Türkçe.

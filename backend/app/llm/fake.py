@@ -71,6 +71,35 @@ def refusal(model: str = "claude-opus-5-5") -> LLMResponse:
     )
 
 
+def web_search(
+    query: str, *, pause: bool = False, container: str | None = None, searches: int = 1
+) -> LLMResponse:
+    """A turn in which the server ran web search (paused or finished with text)."""
+    block_id = f"srvtoolu_{next(_ids):04d}"
+    content: list[dict[str, Any]] = [
+        {
+            "type": "server_tool_use",
+            "id": block_id,
+            "name": "web_search",
+            "input": {"query": query},
+        },
+        {
+            "type": "web_search_tool_result",
+            "tool_use_id": block_id,
+            "content": [
+                {"type": "web_search_result", "url": "https://example.com/p", "title": "p"}
+            ],
+        },
+    ]
+    return LLMResponse(
+        model="claude-opus-5-5",
+        stop_reason="pause_turn" if pause else "end_turn",
+        content=content if pause else [*content, {"type": "text", "text": "Arama bitti."}],
+        usage=TokenUsage(usage().iterations, web_search_requests=searches),
+        container_id=container,
+    )
+
+
 class ScriptedLLMClient:
     def __init__(self, steps: Iterable[Step]) -> None:
         self._steps = list(steps)
@@ -86,6 +115,7 @@ class ScriptedLLMClient:
                 tools=list(request.tools),
                 max_tokens=request.max_tokens,
                 effort=request.effort,
+                container=request.container,
             )
         )
         if not self._steps:

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.llm.pricing import cost_usd
+from app.llm.pricing import WEB_SEARCH_USD, cost_usd
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,9 @@ class UsageIteration:
 @dataclass(frozen=True)
 class TokenUsage:
     iterations: tuple[UsageIteration, ...]
+    # Server tools billed per use (web fetch costs only the tokens it adds).
+    web_search_requests: int = 0
+    web_fetch_requests: int = 0
 
     @property
     def total_tokens(self) -> int:
@@ -45,7 +48,9 @@ class TokenUsage:
 
     @property
     def cost_usd(self) -> float:
-        return sum(it.cost()[0] for it in self.iterations)
+        return (
+            sum(it.cost()[0] for it in self.iterations) + self.web_search_requests * WEB_SEARCH_USD
+        )
 
     @property
     def price_known(self) -> bool:
@@ -61,6 +66,8 @@ class TokenUsage:
             "cost_usd": round(self.cost_usd, 6),
             "price_estimated": not self.price_known,
             "models": sorted({it.model for it in self.iterations}),
+            "web_search_requests": self.web_search_requests,
+            "web_fetch_requests": self.web_fetch_requests,
         }
 
 
@@ -75,6 +82,8 @@ class LLMResponse:
     usage: TokenUsage
     stop_details: dict[str, Any] | None = None
     fallback_used: bool = False
+    # Code-execution container the server tools ran in; sent back on the next request.
+    container_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -86,3 +95,7 @@ class LLMResponse:
     @property
     def tool_uses(self) -> list[dict[str, Any]]:
         return [b for b in self.content if b.get("type") == "tool_use"]
+
+    @property
+    def server_tool_uses(self) -> list[dict[str, Any]]:
+        return [b for b in self.content if b.get("type") == "server_tool_use"]

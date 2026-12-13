@@ -1,0 +1,2 @@
+# Lint settings for code outside backend/ (generators/, mcp_servers/): same as the backend.
+extend = "backend/pyproject.toml"

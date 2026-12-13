@@ -25,6 +25,8 @@ PRICES: dict[str, ModelPrice] = {
     "claude-haiku-5-5": ModelPrice(0.10, 0.50, 0.125, 0.01),
 }
 FALLBACK_PRICE_MODEL = "claude-opus-5-5"
+# Web search is billed per search ($10 per 1000) on top of tokens.
+WEB_SEARCH_USD = 0.01
 
 
 def price_for(model: str) -> tuple[ModelPrice, bool]:

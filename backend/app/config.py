@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     max_tasks_per_project: int = 200
     max_task_depth: int = 3
 
+    @field_validator("storage_dir")
+    @classmethod
+    def _storage_under_repo(cls, value: Path) -> Path:
+        # Relative paths mean the repository root, whichever directory a process starts in.
+        return value if value.is_absolute() else (REPO_ROOT / value).resolve()
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:

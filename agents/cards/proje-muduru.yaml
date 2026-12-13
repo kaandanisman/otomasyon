@@ -26,11 +26,15 @@ fake:
   speech:
     - "Talebi okuyorum: {title}"
     - "İşi görevlere bölüyorum"
+  outputs:
+    open_questions:
+      items:
+        - {id: q1, question: "Pano koruma sınıfı (IP) ne olmalı?", asked_by: proje-muduru, context: "Örnek soru (LLM_MODE=fake)"}
   new_tasks:
     - {key: oku, title: "Proje dosyalarını oku", capability: project.read, output_sections: [meta, process]}
     - {key: bom, title: "Malzeme listesini (BOM) çıkar", capability: bom.extract, depends_on: [oku], output_sections: [bom]}
     - {key: arastir, title: "Eksik datasheet'leri araştır", capability: research.component, depends_on: [bom], output_sections: [notes]}
-    - {key: fiyat, title: "BOM'u fiyatlandır, teklif hazırla", capability: pricing.quote, depends_on: [bom, arastir], output_sections: [quote]}
+    - {key: fiyat, title: "BOM'u fiyatlandır, teklif hazırla", capability: pricing.quote, depends_on: [bom, arastir], output_sections: [bom, quote]}
     - {key: io, title: "I/O listesini çıkar", capability: io.extract, depends_on: [oku], output_sections: [io_list, devices]}
     - {key: plc_tasarim, title: "PLC yazılımını tasarla", capability: plc.design, depends_on: [io], output_sections: [plc_ir]}
     - {key: plc_uret, title: "PLC kodunu üret", capability: plc.generate, depends_on: [plc_tasarim]}

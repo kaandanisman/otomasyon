@@ -108,3 +108,22 @@ export function describeEvent(e: OfficeEvent): string {
       return e.type;
   }
 }
+
+export const SECTIONS: Record<string, string> = {
+  meta: "Proje bilgileri",
+  process: "Süreç",
+  io_list: "I/O listesi",
+  devices: "Cihazlar",
+  bom: "Malzeme listesi (BOM)",
+  plc_ir: "PLC tasarımı",
+  hmi_ir: "HMI tasarımı",
+  quote: "Teklif",
+  open_questions: "Açık sorular",
+  notes: "Notlar",
+};
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
